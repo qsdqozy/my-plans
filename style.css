@@ -10,3 +10,44 @@ html,body{max-width:100%;overflow-x:clip;touch-action:pan-y}button,a,input,selec
 @media(max-width:899px){main{padding-top:calc(env(safe-area-inset-top) + 10px);width:100%;max-width:100%;padding-bottom:calc(85px + env(safe-area-inset-bottom))}.mobile-head{gap:9px;min-height:44px;margin-bottom:12px}.mobile-head>div:first-child{flex:1;min-width:0}.mobile-head h1{margin-bottom:0}.mobile-head .mobile-profile{margin:3px 0 0 0;flex-shrink:0;align-self:center;order:3}.mobile-head .mobile-profile .avatar{width:36px;height:36px}.mobile-head .icon{min-width:40px}.mobile-head h1{font-size:28px}.row.between h1{overflow-wrap:anywhere}.card{padding:16px}.tabs button{font-weight:550}.account.login input{font-size:16px}dialog{padding:20px;max-height:min(88dvh,var(--keyboard-height,88dvh))}dialog label.field{margin:13px 0}}
 @media(prefers-reduced-motion:reduce){dialog,.splash-ring:before{animation:none}.swipe-item>.row{transition:none}}
 .swipe-item{overflow:hidden}.swipe-open>.row .trash{width:80px;display:flex;align-items:center;justify-content:center;gap:4px;font-size:10px;font-weight:600}.swipe-open>.row .trash:after{content:'Удалить'}.swipe-open>.row .trash svg{width:15px;height:15px;flex-shrink:0}.swipe-item>.row{gap:9px}.date-dialog .calendar button{touch-action:manipulation}.mobile-head .mobile-profile{align-self:flex-end;margin-bottom:2px}.mobile-head .icon{flex-shrink:0}
+
+/* v0.7 — compact tasks, consistent mobile headers, two-state swipe */
+.task-list{padding:4px 14px}
+.task-list>.task{padding:0;border-bottom:1px solid var(--line);min-height:64px}
+.task-list>.task:last-child{border-bottom:0}
+.task-list>.task>.row{min-height:64px;padding:8px 0;gap:12px;position:relative;z-index:1;background:var(--card)}
+.task-list>.task>.row .taskname{font-size:16px;line-height:1.35}
+.task-list>.task>.row .trash{padding:7px;min-width:36px;min-height:36px}
+.task-list>.task .sub{padding:4px 0 12px 30px}
+.task-list>.task.baseline-row{min-height:86px;padding:5px 10px!important;margin:6px 0}
+.task-list>.task.baseline-row>.row{min-height:52px;padding:6px 0}
+.swipe-item{overflow:hidden;isolation:isolate;--swipe:0px}
+.swipe-item>.row{transform:translateX(var(--swipe,0px));transition:transform .19s cubic-bezier(.22,.7,.25,1);will-change:transform}
+.swipe-item.swipe-open>.row{transform:translateX(-64px)}
+.swipe-item>.swipe-reveal{position:absolute;z-index:0;inset:0 0 0 auto;width:64px;border-radius:10px;background:#302940;color:#c5b7ff;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity .15s}
+.swipe-item.swipe-open>.swipe-reveal,.swipe-item:has([style*="--swipe:"])>.swipe-reveal{opacity:1;pointer-events:auto}
+.swipe-reveal svg{width:21px;height:21px}
+.swipe-open>.row .trash{background:transparent;color:var(--muted);border-radius:0;width:auto}
+.page-header{min-height:62px;gap:12px;align-items:center;margin-bottom:12px;position:relative}
+.page-header>.page-title{flex:1;min-width:0}
+.page-header h1{margin:0;font-size:30px}
+.page-header .muted{margin:4px 0 0}
+.page-header .mobile-profile{margin:0;order:3;align-self:center;flex-shrink:0}
+.page-header>[data-new]{order:2;flex-shrink:0}
+@media(max-width:899px){
+  #app{padding-top:max(18px,env(safe-area-inset-top))}
+  .page-header{min-height:64px;margin-bottom:14px}
+  .page-header h1{font-size:30px}
+  .page-header .avatar{width:36px;height:36px}
+}
+@media(min-width:900px){
+ .page-header{min-height:56px}
+ .task-list>.task{min-height:60px}
+ .task-list>.task>.row{min-height:60px}
+}
+@media(prefers-reduced-motion:reduce){.swipe-item>.row,.swipe-item>.swipe-reveal{transition:none}}
+
+.swipe-item[style*="--swipe"]>.row{transition:none}
+.swipe-item[style*="--swipe"]>.swipe-reveal{opacity:1;pointer-events:none}
+.swipe-open>.row .trash{visibility:hidden}
+.task-list>.task.baseline-row>.row{background:var(--card)}
