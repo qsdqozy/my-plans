@@ -22,7 +22,26 @@ function goals(p,a){let s=start(p,a);return db.tasks.filter(t=>t.period===p&&(p=
 function range(a,b){let out=[];for(let d=a;d<=b;d=add(d,1))out.push(d);return out}
 function score(items){let n=items.length,k=items.filter(x=>x.state.done).length;return {n,k,p:n?Math.round(k/n*100):0}}
 function progress(items,title){let {n,k,p}=score(items);return `<div class="card row"><div class="grow"><h3>${title}</h3><p class="muted">${n?`Выполнено ${k} из ${n}`:'Нет задач'}</p><div class="progress"><span style="width:${p}%"></span></div></div><div class="ring" style="--p:${p}"><b>${p}%</b></div></div>`}
-function list(items){return `<div class="card task-list">${items.length?items.map(({t,d,key,state})=>`<div class="task swipe-item" data-swipe-task="${t.id}" data-swipe-date="${d}">${swipeAction(`data-quickdelete="${t.id}" data-date="${d}"`)}<div class="row"><input aria-label="Выполнено" type="checkbox" ${state.done?'checked':''} data-check="${key}"><button class="taskname ${state.done?'done':''}" data-edit="${t.id}" data-date="${d}">${esc(t.name)}</button>${t.moved?'<span class="tag">Перенесено</span>':''}${t.subs?.length?`<small>${(state.subs||[]).filter(Boolean).length}/${t.subs.length}</small>`:''}${trash(`data-quickdelete="${t.id}" data-date="${d}"`)}</div>${t.subs?.length?`<details class="sub"><summary class="muted">Подзадачи</summary>${t.subs.map((s,i)=>`<div class="row task"><input type="checkbox" aria-label="Подзадача" ${state.subs?.[i]?'checked':''} data-sub="${key}" data-index="${i}"><span class="${state.subs?.[i]?'done':''}">${esc(s)}</span></div>`).join('')}</details>`:''}</div>`).join(''):'<div class="empty">Нет задач</div>'}</div>`}
+// v0.8: ordering is represented by the order of task objects in db.tasks.
+// This keeps the existing Firebase schema compatible with v0.7.
+let copiedTask=null;
+function dragHandle(){return `<button type="button" class="drag-handle" aria-label="Перетащить задачу" title="Перетащить задачу"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></svg></button>`}
+function list(items,reorder=true){
+  const paste=copiedTask&&reorder?`<div class="paste-strip"><span>Задача скопирована</span><button type="button" data-paste-task>Вставить</button><button type="button" class="paste-clear" data-clear-copy aria-label="Очистить копию">×</button></div>`:'';
+  const cards=items.map(({t,d,key,state})=>{
+    const moved=t.moved?'<span class="tag">Перенесено</span>':'';
+    const count=t.subs?.length?`<small>${(state.subs||[]).filter(Boolean).length}/${t.subs.length}</small>`:'';
+    const sub=t.subs?.length?`<details class="sub"><summary class="muted">Подзадачи</summary>${t.subs.map((text,i)=>`<div class="row task"><input type="checkbox" aria-label="Подзадача" ${state.subs?.[i]?'checked':''} data-sub="${key}" data-index="${i}"><span class="${state.subs?.[i]?'done':''}">${esc(text)}</span></div>`).join('')}</details>`:'';
+    return `<div class="task swipe-item" data-swipe-task="${t.id}" data-swipe-date="${d}">
+      ${swipeAction(`data-quickdelete="${t.id}" data-date="${d}"`)}
+      <div class="row"><input aria-label="Выполнено" type="checkbox" ${state.done?'checked':''} data-check="${key}">
+      <button type="button" class="taskname ${state.done?'done':''}" data-edit="${t.id}" data-date="${d}" title="Удерживай, чтобы скопировать">${esc(t.name)}</button>
+      ${moved}${count}${reorder?dragHandle():''}${trash(`data-quickdelete="${t.id}" data-date="${d}"`)}
+      </div>${sub}</div>`;
+  }).join('');
+  return `<div class="card task-list" data-sortable="${reorder?'yes':'no'}">${paste}${items.length?cards:'<div class="empty">Нет задач</div>'}</div>`;
+}
+
 const button=(txt,attr,cls='')=>`<button class="${cls}" ${attr}>${txt}</button>`, tabs=(obj,value,attr)=>`<div class="tabs">${Object.entries(obj).map(([v,l])=>button(l,`data-${attr}="${v}"`,value===v?'active':'')).join('')}</div>`;
 function label(p,a){return p==='day'?fmt(a):p==='week'?fmt(week(a))+' — '+fmt(end(p,a)):p==='month'?fmt(a,{month:'long',year:'numeric'}):p==='year'?a.slice(0,4)+' год':'Без срока'}
 function arrows(p,a,attr){return `<div class="row between">${button('‹',`data-${attr}="-1"`,'icon')}<b>${label(p,a)}</b>${button('›',`data-${attr}="1"`,'icon')}</div>`}
@@ -31,7 +50,7 @@ function calendar(){let first=week(cal),last=end('month',cal),days=range(first,a
 function all(){let items=filter==='day'?daily(anchor):goals(filter,anchor);return header('Все задачи','',true)+tabs(periods,filter,'filter')+(filter==='none'?'':arrows(filter,anchor,'allshift')+progress(items,filter==='day'?'Прогресс дня':'Цели периода'))+list(items)}
 function productive(d){let q=score(daily(d));return q.n>0&&q.k*100>=q.n*70}
 function plans(){return header('Планы','',true)+`<div class="card daynav">${arrows('day',planDate,'planshift')}<p class="muted dayweekday">${fmt(planDate,{weekday:'long'})}</p>${planDate!==today()?button('К сегодняшнему дню','data-plantoday','wide'):''}</div>`+progress(daily(planDate),'Прогресс дня')+'<h2>Мои задачи</h2>'+list(daily(planDate))+button('+ Добавить задачу','data-new','primary wide')}
-function statistics(){let a=start(stat,statAnchor),b=end(stat,statAnchor),days=range(a,b),passed=days.filter(d=>d<=today()),items=passed.flatMap(daily),s=score(items),groups=stat==='week'?days.map(d=>({d,items:d<=today()?daily(d):[],l:fmt(d,{weekday:'short'})})):Array.from({length:stat==='year'?12:Math.ceil(days.length/7)},(_,i)=>{let ds=stat==='year'?days.filter(d=>parse(d).getMonth()===i):days.slice(i*7,i*7+7);return {d:ds[0],items:ds.filter(d=>d<=today()).flatMap(daily),l:stat==='year'?String(i+1):String(i+1)}});let streak=0,d=today();if(!productive(d))d=add(d,-1);for(let i=0;i<3660;i++,d=add(d,-1)){if(!productive(d))break;streak++}return header('Статистика')+tabs({week:'Неделя',month:'Месяц',year:'Год'},stat,'stat')+arrows(stat,statAnchor,'statshift')+`<div class="card"><h3>Ежедневные задачи</h3><p class="big">${s.p}%</p><small>Выполнено ${s.k} из ${s.n}</small><div class="bargraph">${groups.map(g=>`<div class="barcol"><small>${g.items.length?score(g.items).p+'%':'—'}</small><button aria-label="Открыть дату" data-jump="${g.d}" style="height:${Math.max(2,score(g.items).p)}px"></button><small>${g.l}</small></div>`).join('')}</div></div>`+progress(goals(stat,statAnchor),'Цели периода')+`<div class="card"><h3>🔥 ${streak} ${dayWord(streak)}</h3><p class="muted">Серия дней с выполнением от 70%</p></div><h2>История выполнения</h2>`+list(items.filter(x=>x.state.done).reverse())}
+function statistics(){let a=start(stat,statAnchor),b=end(stat,statAnchor),days=range(a,b),passed=days.filter(d=>d<=today()),items=passed.flatMap(daily),s=score(items),groups=stat==='week'?days.map(d=>({d,items:d<=today()?daily(d):[],l:fmt(d,{weekday:'short'})})):Array.from({length:stat==='year'?12:Math.ceil(days.length/7)},(_,i)=>{let ds=stat==='year'?days.filter(d=>parse(d).getMonth()===i):days.slice(i*7,i*7+7);return {d:ds[0],items:ds.filter(d=>d<=today()).flatMap(daily),l:stat==='year'?String(i+1):String(i+1)}});let streak=0,d=today();if(!productive(d))d=add(d,-1);for(let i=0;i<3660;i++,d=add(d,-1)){if(!productive(d))break;streak++}return header('Статистика')+tabs({week:'Неделя',month:'Месяц',year:'Год'},stat,'stat')+arrows(stat,statAnchor,'statshift')+`<div class="card"><h3>Ежедневные задачи</h3><p class="big">${s.p}%</p><small>Выполнено ${s.k} из ${s.n}</small><div class="bargraph">${groups.map(g=>`<div class="barcol"><small>${g.items.length?score(g.items).p+'%':'—'}</small><button aria-label="Открыть дату" data-jump="${g.d}" style="height:${Math.max(2,score(g.items).p)}px"></button><small>${g.l}</small></div>`).join('')}</div></div>`+progress(goals(stat,statAnchor),'Цели периода')+`<div class="card"><h3>🔥 ${streak} ${dayWord(streak)}</h3><p class="muted">Серия дней с выполнением от 70%</p></div><h2>История выполнения</h2>`+list(items.filter(x=>x.state.done).reverse(),false)}
 function body(){let records=[...db.measures].sort((a,b)=>a.date.localeCompare(b.date));let last=records.at(-1),first=records.find(r=>r.id===db.bodyStart)||records[0];let cutoff=bodyPeriod==='all'?'0000-01-01':bodyPeriod==='7d'?add(today(),-6):shiftMonth(today(),-parseInt(bodyPeriod));let rs=records.filter(r=>r.date>=cutoff&&(!first||r.date>=first.date)&&r.date<=today());let m=metrics.find(x=>x[0]===metric);let points=rs.filter(r=>r.values[metric]!=null);let vals=points.map(r=>r.values[metric]);let low=Math.min(...vals),high=Math.max(...vals);let coords=points.map((r,i)=>[25+i*275/Math.max(1,points.length-1),120-(r.values[metric]-low)/Math.max(high-low,0.5)*90]);return header('Моя форма','Еженедельные замеры')+`<div class="card"><small>Начало отслеживания</small><p>${first?fmt(first.date,{day:'numeric',month:'long',year:'numeric'}):'Добавь первый замер'}</p>${first?button('Изменить начальную точку','data-baseline','wide'):''}</div>`+tabs({'7d':'1 неделя','1m':'1 месяц','3m':'3 месяца','6m':'6 месяцев','12m':'1 год',all:'Всё время'},bodyPeriod,'bodyperiod')+`<div class="card"><h3>Сравнение замеров</h3><table><thead><tr><th>Параметр</th><th>Было</th><th>Сейчас</th><th>Разница</th></tr></thead><tbody>${metrics.map(([k,l,u])=>{let v=rs.filter(r=>r.values[k]!=null).map(r=>r.values[k]),a=v[0],b=v.at(-1),diff=v.length?Math.round((b-a)*100)/100:null;return `<tr><td><button class="taskname" data-metric="${k}">${l}</button></td><td>${a??'—'}</td><td>${b??'—'}</td><td class="pill">${diff==null?'—':(diff>0?'+':'')+diff+' '+u}</td></tr>`}).join('')}</tbody></table></div><div class="card"><h3>Динамика: ${m[1]}</h3>${points.length?`<p class="big">${vals.at(-1)} ${m[2]}</p><svg class="chart" viewBox="0 0 325 150" role="img" aria-label="График замеров">${[30,60,90,120].map(y=>`<path d="M25 ${y}H300" stroke="#383743"/>`).join('')}<polyline points="${coords.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#ab96f5" stroke-width="2.5"/>${coords.map(([x,y])=>`<circle cx="${x}" cy="${y}" r="4" fill="#ab96f5"/>`).join('')}<text x="25" y="145" fill="#a3a2af" font-size="10">${fmt(points[0].date)}</text><text x="300" y="145" text-anchor="end" fill="#a3a2af" font-size="10">${fmt(points.at(-1).date)}</text></svg>`:'<p class="empty">Пока нет замеров за период</p>'}</div>`+button('+ Добавить замеры','data-measure="new"','primary wide')+`<h2>История замеров</h2><div class="card">${records.length?records.reverse().map(r=>`<div class="task swipe-item ${first?.id===r.id?'baseline-row':''}" data-swipe-measure="${r.id}">${swipeAction(`data-delmeasure="${r.id}"`)}<div class="row"><button class="taskname" data-measure="${r.id}">${fmt(r.date,{day:'numeric',month:'long',year:'numeric'})}</button>${trash(`data-delmeasure="${r.id}"`)}</div>${first?.id===r.id?'<small class="pill">Начальная точка</small>':''}</div>`).join(''):'<div class="empty">Нет записей</div>'}</div>`}
 const icons={today:'<path d="M3 10l9-7 9 7v11H3z M9 21v-7h6v7"/>',calendar:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18"/>',all:'<path d="m3 6 2 2 3-4m3 3h10M3 13l2 2 3-4m3 3h10M3 20h5m3 0h10"/>',stats:'<path d="M4 21V13m5 8V8m5 13V4m5 17V10"/>',body:'<path d="M2 10v4m4-8v12m12-12v12m4-8v4M6 12h12"/>'};
 function render(){ if(!cloudReady)return; rememberView(); $('#app').innerHTML=tab==='today'?plans():tab==='calendar'?calendar():tab==='all'?all():tab==='stats'?statistics():tab==='profile'?window.plannerProfile?.view()||'':body();$('#nav').innerHTML=Object.entries({today:'Планы',calendar:'Календарь',all:'Задачи',stats:'Статистика',body:'Форма'}).map(([k,l])=>`<button class="${tab===k?'active':''}" data-tab="${k}"><svg viewBox="0 0 24 24">${icons[k]}</svg>${l}</button>`).join('')+`<button class="profile-nav ${tab==='profile'?'active':''}" data-tab="profile">${window.plannerProfile?.avatar()||'◉'}<span>${esc(window.plannerProfile?.name()||'Профиль')}</span></button>`; if(tab==='profile')window.plannerProfile?.bind(); else {let head=$('#app').querySelector('.page-header');head?.classList.add('mobile-head');head?.insertAdjacentHTML('beforeend',`<button class="mobile-profile" data-tab="profile" aria-label="Профиль">${window.plannerProfile?.avatar()||'◉'}</button>`)}}
@@ -41,7 +60,7 @@ function move(t,d){modal(`<form id="moveform"><h2>Перенести задач�
 function remove(t,d){modal(`<form id="deleteform"><h2>Удалить задачу?</h2><p>${esc(t.name)}</p>${t.repeat!=='none'?`<label class="field">Повторения<select name="mode"><option value="one">Только эту задачу</option><option value="future">Эту и все последующие</option><option value="all">Все повторения</option></select></label>`:''}${button('Удалить','type="submit"','danger wide')}${button('Отмена','type="button" data-close','wide')}</form>`,{kind:'delete',id:t.id,date:d});$('#deleteform').onsubmit=e=>{e.preventDefault();let mode=new FormData(e.target).get('mode')||'all';if(mode==='one')t.skip=[...(t.skip||[]),d];else if(mode==='future')t.until=d;else{db.tasks=db.tasks.filter(x=>x.id!==t.id);Object.keys(db.states).filter(k=>k.startsWith(t.id+'@')).forEach(k=>delete db.states[k])}save();closeModal(true);render()}}
 function measure(id){let r=db.measures.find(x=>x.id===id);modal(`<form id="measureform"><h2>${r?'Редактировать замеры':'Новые замеры'}</h2><label class="field">Дата<input name="date" type="date" required max="${today()}" value="${r?.date||today()}"></label>${metrics.map(([k,l,u])=>`<label class="metric"><span>${l}</span><input name="${k}" type="text" inputmode="decimal" autocomplete="off" data-decimal maxlength="7" value="${r?.values[k]??''}" placeholder="—"><small>${u}</small></label>`).join('')}${button('Сохранить замеры','type="submit"','primary wide')}${r?button('Удалить запись','type="button" data-delmeasure="'+id+'"','danger wide'):''}${button('Отмена','type="button" data-close','wide')}</form>`,{kind:'measure',id});$('#measureform').onsubmit=e=>{e.preventDefault();let f=new FormData(e.target),values={};metrics.forEach(([k])=>{if(f.get(k)!=='')values[k]=Number(String(f.get(k)).replace(',','.'))});if(Object.values(values).some(v=>!Number.isFinite(v)||v<=0||v>1000)){alert('Введите корректные положительные значения до 1000');return}if(!Object.keys(values).length){alert('Введи хотя бы один замер');return}let date=f.get('date'),existing=db.measures.find(x=>x.date===date&&x.id!==id);if(existing&&!confirm('Обновить существующую запись за эту дату?'))return;db.measures=db.measures.filter(x=>x.id!==id&&x.date!==date);db.measures.push({id:r?.id||existing?.id||uid(),date,values:{...existing?.values,...values}});save();closeModal(true);render()}}
 function shift(p,a,n){return p==='day'?add(a,n):p==='week'?add(a,n*7):shiftMonth(a,n*(p==='year'?12:1))}
-document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b||!cloudReady)return;let x=b.dataset;if(x.tab){tab=x.tab;render();window.scrollTo(0,0)}else if('new'in x)taskEditor();else if(x.edit)taskEditor(db.tasks.find(t=>t.id===x.edit),x.date);else if('close'in x)requestClose();else if('addsub'in x)$('#subfields').insertAdjacentHTML('beforeend','<label class="field"><input name="sub" autocomplete="off" maxlength="200" placeholder="Подзадача"></label>');else if(x.move)move(db.tasks.find(t=>t.id===x.move),x.date);else if(x.delete)remove(db.tasks.find(t=>t.id===x.delete),x.date);else if(x.selectday){selected=x.selectday;cal=month(selected);render()}else if(x.planshift){planDate=add(planDate,Number(x.planshift));render()}else if('plantoday'in x){planDate=today();render()}else if(x.calshift){cal=shiftMonth(cal,Number(x.calshift));render()}else if(x.filter){filter=x.filter;anchor=today();render()}else if(x.allshift){anchor=shift(filter,anchor,Number(x.allshift));render()}else if(x.stat){stat=x.stat;statAnchor=today();render()}else if(x.statshift){statAnchor=shift(stat,statAnchor,Number(x.statshift));render()}else if(x.jump){tab='calendar';selected=x.jump;cal=month(selected);render()}else if(x.bodyperiod){bodyPeriod=x.bodyperiod;render()}else if(x.metric){metric=x.metric;render()}else if(x.measure)measure(x.measure);else if(x.delmeasure)deleteMeasure(x.delmeasure);else if(x.quickdelete)quickDelete(x.quickdelete,x.date);else if('baseline'in x)chooseBaseline()});
+document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b||!cloudReady)return;let x=b.dataset;if(x.tab){hideTaskMenu();tab=x.tab;render();window.scrollTo(0,0)}else if('pasteTask'in x){pasteTask()}else if('clearCopy'in x){copiedTask=null;render()}else if('new'in x)taskEditor();else if(x.edit)taskEditor(db.tasks.find(t=>t.id===x.edit),x.date);else if('close'in x)requestClose();else if('addsub'in x)$('#subfields').insertAdjacentHTML('beforeend','<label class="field"><input name="sub" autocomplete="off" maxlength="200" placeholder="Подзадача"></label>');else if(x.move)move(db.tasks.find(t=>t.id===x.move),x.date);else if(x.delete)remove(db.tasks.find(t=>t.id===x.delete),x.date);else if(x.selectday){selected=x.selectday;cal=month(selected);render()}else if(x.planshift){planDate=add(planDate,Number(x.planshift));render()}else if('plantoday'in x){planDate=today();render()}else if(x.calshift){cal=shiftMonth(cal,Number(x.calshift));render()}else if(x.filter){filter=x.filter;anchor=today();render()}else if(x.allshift){anchor=shift(filter,anchor,Number(x.allshift));render()}else if(x.stat){stat=x.stat;statAnchor=today();render()}else if(x.statshift){statAnchor=shift(stat,statAnchor,Number(x.statshift));render()}else if(x.jump){tab='calendar';selected=x.jump;cal=month(selected);render()}else if(x.bodyperiod){bodyPeriod=x.bodyperiod;render()}else if(x.metric){metric=x.metric;render()}else if(x.measure)measure(x.measure);else if(x.delmeasure)deleteMeasure(x.delmeasure);else if(x.quickdelete)quickDelete(x.quickdelete,x.date);else if('baseline'in x)chooseBaseline()});
 document.addEventListener('change',e=>{let x=e.target.dataset,k=x.check||x.sub;if(!k||!cloudReady)return;let state=db.states[k]||{done:false,subs:[]},t=db.tasks.find(t=>t.id===k.split('@')[0]);if(x.check){state.done=e.target.checked;if(t?.subs?.length)state.subs=t.subs.map(()=>state.done)}else{state.subs[Number(x.index)]=e.target.checked;state.done=t.subs.every((_,i)=>state.subs[i])}db.states[k]=state;save();let open=[...document.querySelectorAll('details')].map((d,i)=>d.open?i:-1);render();document.querySelectorAll('details').forEach((d,i)=>{if(open.includes(i))d.open=true})});
 let swipeStart=null;
 $('#app').addEventListener('touchstart',e=>{swipeStart=null;if(tab!=='today'||$('#modal').open||e.touches.length!==1||e.target.closest('input,button,select,textarea,summary,.swipe-item'))return;let t=e.touches[0];swipeStart={x:t.clientX,y:t.clientY}}, {passive:true});
@@ -83,6 +102,7 @@ function closeSwipes(except=null){clearTimeout(swipeCloseTimer);document.querySe
 function openSwipe(item){closeSwipes(item);item.style.removeProperty('--swipe');item.classList.add('swipe-open');clearTimeout(swipeCloseTimer);swipeCloseTimer=setTimeout(()=>closeSwipes(),2000)}
 $('#app').addEventListener('touchstart',e=>{
   const item=e.target.closest('.swipe-item');
+  if(e.target.closest('.drag-handle')){itemSwipe=null;return}
   itemSwipe=(item&&e.touches.length===1)?{item,x:e.touches[0].clientX,y:e.touches[0].clientY,open:item.classList.contains('swipe-open'),direction:null}:null;
 },{passive:true});
 $('#app').addEventListener('touchmove',e=>{
@@ -112,7 +132,148 @@ $('#app').addEventListener('touchcancel',()=>{itemSwipe?.item.style.removeProper
 document.addEventListener('pointerdown',e=>{
   if(!e.target.closest('.swipe-open')&&document.querySelector('.swipe-open'))closeSwipes();
 },{capture:true});
-document.addEventListener('click',e=>{if(Date.now()<suppressClick){e.preventDefault();e.stopImmediatePropagation()}},true);
+document.addEventListener('click',e=>{if(Date.now()<suppressClick&&!e.target.closest('.task-copy-menu,.paste-strip')){e.preventDefault();e.stopImmediatePropagation()}},true);
+
+// v0.8: copy/paste the task, not just its text. Completion state is never copied.
+function taskPasteDestination(){
+  if(tab==='today')return {period:'day',date:planDate};
+  if(tab==='calendar')return {period:'day',date:selected};
+  if(tab==='all')return {period:filter,date:filter==='none'?'':start(filter,anchor)};
+  return null;
+}
+function pasteTask(){
+  if(!copiedTask||!cloudReady)return;
+  const dest=taskPasteDestination();
+  if(!dest){alert('Открой «Планы», «Календарь» или «Задачи» для вставки');return}
+  const obj=structuredClone(copiedTask);
+  delete obj.skip;delete obj.until;delete obj.moved;
+  obj.id=uid();obj.period=dest.period;obj.date=dest.date;
+  obj.repeat=dest.period==='day'?obj.repeat||'none':'none';
+  db.tasks.push(obj); // existing item states are intentionally not copied
+  hideTaskMenu();save();render();
+  showNotice('Копия задачи добавлена');
+}
+let taskMenu=null, nameHold=null;
+function hideTaskMenu(){taskMenu?.remove();taskMenu=null}
+function showNotice(message){
+  document.querySelector('.copy-notice')?.remove();
+  const toast=document.createElement('div');toast.className='copy-notice';toast.textContent=message;
+  document.body.append(toast);setTimeout(()=>toast.remove(),2200);
+}
+function showTaskMenu(taskId,x,y){
+  const t=db.tasks.find(q=>q.id===taskId);if(!t)return;
+  hideTaskMenu();closeSwipes();
+  const el=document.createElement('div');el.className='task-copy-menu';el.setAttribute('role','menu');
+  el.innerHTML='<button type="button" role="menuitem" data-menu-copy><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>Копировать задачу</button>';
+  document.body.append(el);
+  const w=el.offsetWidth,h=el.offsetHeight;
+  el.style.left=Math.max(10,Math.min(innerWidth-w-10,x-w/2))+'px';
+  el.style.top=Math.max(10,Math.min(innerHeight-h-10,y-h-10))+'px';
+  el.querySelector('button').addEventListener('click',()=>{
+    copiedTask=structuredClone(t);hideTaskMenu();suppressClick=Date.now()+650;
+    render();showNotice('Задача скопирована — выбери дату и нажми «Вставить»');
+  });
+  taskMenu=el;
+}
+// Names keep short-tap edit behavior, but a long press invokes the copy menu.
+$('#app').addEventListener('pointerdown',e=>{
+  const btn=e.target.closest('.taskname');if(!btn||e.button!==0)return;
+  clearTimeout(nameHold?.timer);
+  const startX=e.clientX,startY=e.clientY;
+  const state={id:btn.dataset.edit,x:startX,y:startY,pointerId:e.pointerId,started:false};
+  state.timer=setTimeout(()=>{if(nameHold!==state)return;state.started=true;suppressClick=Date.now()+1000;showTaskMenu(state.id,state.x,state.y)},530);
+  nameHold=state;
+},{passive:true});
+document.addEventListener('pointermove',e=>{
+  if(nameHold&&e.pointerId===nameHold.pointerId&&Math.hypot(e.clientX-nameHold.x,e.clientY-nameHold.y)>11){clearTimeout(nameHold.timer);nameHold=null}
+},{passive:true});
+function stopNameHold(){clearTimeout(nameHold?.timer);nameHold=null}
+document.addEventListener('pointerup',stopNameHold,{passive:true});
+document.addEventListener('pointercancel',stopNameHold,{passive:true});
+$('#app').addEventListener('contextmenu',e=>{
+  const name=e.target.closest('.taskname');if(!name)return;
+  e.preventDefault();suppressClick=Date.now()+850;showTaskMenu(name.dataset.edit,e.clientX,e.clientY);
+});
+document.addEventListener('pointerdown',e=>{if(taskMenu&&!e.target.closest('.task-copy-menu,.paste-strip'))hideTaskMenu()},true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTaskMenu()});
+
+// Optional iOS-style paste menu on an empty part of the task list.
+function showPasteMenu(x,y){
+  if(!copiedTask||!taskPasteDestination())return;
+  hideTaskMenu();
+  const el=document.createElement('div');el.className='task-copy-menu';el.setAttribute('role','menu');
+  el.innerHTML='<button type="button" role="menuitem" data-menu-paste>Вставить задачу</button>';
+  document.body.append(el);
+  el.style.left=Math.max(10,Math.min(innerWidth-el.offsetWidth-10,x-el.offsetWidth/2))+'px';
+  el.style.top=Math.max(10,Math.min(innerHeight-el.offsetHeight-10,y-el.offsetHeight-10))+'px';
+  el.querySelector('button').onclick=()=>pasteTask();
+  taskMenu=el;
+}
+let pasteHold=null;
+$('#app').addEventListener('pointerdown',e=>{
+  if(!copiedTask||e.button!==0||!e.target.closest('.task-list')||e.target.closest('button,input,select,summary,.swipe-item,.paste-strip'))return;
+  const h={pointerId:e.pointerId,x:e.clientX,y:e.clientY};
+  h.timer=setTimeout(()=>{if(pasteHold!==h)return;suppressClick=Date.now()+850;showPasteMenu(h.x,h.y)},520);
+  pasteHold=h;
+});
+document.addEventListener('pointermove',e=>{
+  if(pasteHold&&e.pointerId===pasteHold.pointerId&&Math.hypot(e.clientX-pasteHold.x,e.clientY-pasteHold.y)>12){clearTimeout(pasteHold.timer);pasteHold=null}
+},{passive:true});
+function stopPasteHold(){clearTimeout(pasteHold?.timer);pasteHold=null}
+document.addEventListener('pointerup',stopPasteHold,{passive:true});
+document.addEventListener('pointercancel',stopPasteHold,{passive:true});
+
+// v0.8: drag only from the six-dot handle. Swipe-to-delete remains on the row.
+let taskDrag=null;
+$('#app').addEventListener('pointerdown',e=>{
+  const handle=e.target.closest('.drag-handle');
+  if(!handle||e.button!==0||!cloudReady)return;
+  const row=handle.closest('.swipe-item'),list=row?.closest('.task-list');
+  if(!row||list?.dataset.sortable!=='yes')return;
+  e.preventDefault();hideTaskMenu();closeSwipes();
+  const rect=row.getBoundingClientRect();
+  const ghost=row.cloneNode(true);
+  ghost.className='drag-ghost';ghost.removeAttribute('style');
+  ghost.style.width=rect.width+'px';ghost.style.left=rect.left+'px';ghost.style.top=rect.top+'px';
+  ghost.querySelectorAll('input,button').forEach(el=>{el.tabIndex=-1});
+  document.body.append(ghost);
+  row.classList.add('drag-source');
+  taskDrag={handle,row,list,ghost,pointerId:e.pointerId,startY:e.clientY,lastY:e.clientY,startRect:rect,moved:false};
+  try{handle.setPointerCapture(e.pointerId)}catch(_){}
+});
+document.addEventListener('pointermove',e=>{
+  const drag=taskDrag;if(!drag||e.pointerId!==drag.pointerId)return;
+  e.preventDefault();drag.lastY=e.clientY;
+  const offset=e.clientY-drag.startY;
+  if(Math.abs(offset)>5)drag.moved=true;
+  drag.ghost.style.transform=`translateY(${offset}px)`;
+  const rows=[...drag.list.querySelectorAll(':scope > .swipe-item:not(.drag-source)')];
+  for(const other of rows){
+    const r=other.getBoundingClientRect();
+    if(e.clientY>=r.top&&e.clientY<=r.bottom){
+      if(e.clientY<r.top+r.height/2)drag.list.insertBefore(drag.row,other);
+      else drag.list.insertBefore(drag.row,other.nextSibling);
+      break;
+    }
+  }
+  if(e.clientY>innerHeight-65)window.scrollBy(0,12);
+  else if(e.clientY<65)window.scrollBy(0,-12);
+},{passive:false});
+function finishTaskDrag(e){
+  const drag=taskDrag;if(!drag||e.pointerId!==drag.pointerId)return;
+  taskDrag=null;drag.ghost.remove();drag.row.classList.remove('drag-source');
+  try{if(drag.handle.hasPointerCapture(e.pointerId))drag.handle.releasePointerCapture(e.pointerId)}catch(_){}
+  if(!drag.moved)return;
+  suppressClick=Date.now()+600;
+  const visibleIds=[...drag.list.querySelectorAll(':scope > .swipe-item')].map(el=>el.dataset.swipeTask);
+  // Reorder only the tasks visible in this list; preserve all other task positions.
+  const byId=new Map(db.tasks.map(t=>[t.id,t]));const visible=new Set(visibleIds);let i=0;
+  db.tasks=db.tasks.map(t=>visible.has(t.id)?byId.get(visibleIds[i++]):t);
+  save();render();
+}
+document.addEventListener('pointerup',finishTaskDrag);
+document.addEventListener('pointercancel',finishTaskDrag);
+
 function enhanceFields(root){root.querySelectorAll('input[type=date]').forEach(input=>{input.type='hidden';let b=document.createElement('button');b.type='button';b.className='date-trigger';let update=()=>{b.textContent=input.value?fmt(input.value,{day:'numeric',month:'long',year:'numeric'}):'Выбрать дату'};update();input.after(b);b.onclick=()=>openDate(input,update)});root.querySelectorAll('input[data-decimal]').forEach(i=>i.addEventListener('input',()=>{let s=i.value.replace(/[^0-9.,]/g,'').replace(/([.,].*)[.,]/g,'$1');i.value=s}));}
 function openDate(input,update){let chosen=input.value||today(),current=month(chosen);let d=document.createElement('dialog');d.className='date-dialog';document.body.append(d);function shut(){d.close();d.remove()}function draw(){let first=week(current),last=end('month',current);d.innerHTML=`<div class="row between"><button data-delta="-1" aria-label="Предыдущий месяц">‹</button><b>${fmt(current,{month:'long',year:'numeric'})}</b><button data-delta="1" aria-label="Следующий месяц">›</button></div><div class="calendar">${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(x=>`<small>${x}</small>`).join('')}${range(first,add(last,6-((parse(last).getDay()+6)%7))).map(s=>`<button type="button" data-pick="${s}" class="${s===chosen?'active':''} ${month(s)!==current?'dim':''}" ${input.max&&s>input.max?'disabled':''}>${parse(s).getDate()}</button>`).join('')}</div><div class="row between"><button data-cancel>Отмена</button><button class="primary" data-ok>Готово</button></div>`}d.onclick=e=>{let b=e.target.closest('button');if(b){if(b.dataset.delta){current=shiftMonth(current,+b.dataset.delta);draw()}else if(b.dataset.pick){chosen=b.dataset.pick;draw()}else if('cancel'in b.dataset)shut();else if('ok'in b.dataset){input.value=chosen;update();shut()}}else if(e.target===d){let r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)shut()}};d.oncancel=e=>{e.preventDefault();shut()};draw();d.showModal();d.tabIndex=-1;d.focus({preventScroll:true})}
 if(history.state?.planner===3)restoreNavigation(history.state);else{try{history.replaceState({planner:3,view:viewState(),modal:null,depth:0},'')}catch(e){console.warn(e)}render()}
