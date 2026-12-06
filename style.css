@@ -91,3 +91,11 @@ html,body{max-width:100%;overflow-x:clip;touch-action:pan-y}button,a,input,selec
 .drag-ghost>.row .taskname{flex:1;min-width:0;font-size:16px;line-height:1.35;text-align:left;background:transparent;padding:0}
 .drag-ghost>.row .trash{visibility:visible}
 .drag-ghost .drag-handle{visibility:visible;pointer-events:none}
+
+/* v0.8.2: original task and its handle stay mounted throughout the gesture. */
+.task-list>.task.drag-source{display:block!important;opacity:.22!important}
+.task-list>.task.drag-reordering{transition:transform .16s ease-out}
+.task-list>.task{position:relative}
+.drag-insertion-line{position:fixed;pointer-events:none;z-index:102;height:3px;border-radius:4px;background:var(--accent);box-shadow:0 0 7px #ab96f577;opacity:0}
+.drag-ghost{pointer-events:none;max-width:calc(100vw - 20px)}
+.drag-handle{touch-action:none!important;-webkit-touch-callout:none}

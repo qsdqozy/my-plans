@@ -223,97 +223,107 @@ function stopPasteHold(){clearTimeout(pasteHold?.timer);pasteHold=null}
 document.addEventListener('pointerup',stopPasteHold,{passive:true});
 document.addEventListener('pointercancel',stopPasteHold,{passive:true});
 
-// v0.8.1: keep pointer capture on the stable #app, never on a row that moves.
-// A lightweight placeholder is the only element reordered during the gesture;
-// the database and real row are changed only after the pointer is released.
+// v0.8.2 — reorder without moving/removing the pressed handle or any task in the DOM.
+// This avoids iOS Safari canceling the gesture when the original pointer target vanishes.
+// Rows only receive a temporary visual transform; the task array and DOM are updated on release.
 let taskDrag=null;
-const dragApp=$('#app');
-function dragRects(list,skip){
-  return new Map([...list.querySelectorAll(':scope > .swipe-item')]
-    .filter(el=>el!==skip).map(el=>[el,el.getBoundingClientRect().top]));
-}
-function animateDragSiblings(before,list,skip){
-  if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
-  for(const [el,top] of before){
-    if(el===skip||!el.isConnected)continue;
-    const diff=top-el.getBoundingClientRect().top;
-    if(Math.abs(diff)>1)el.animate([{transform:`translateY(${diff}px)`},{transform:'translateY(0)'}],{duration:165,easing:'cubic-bezier(.2,.8,.2,1)'});
+function dragCandidate(drag,clientY){
+  // Use fixed, untransformed row centers, adjusted for page scrolling.
+  const deltaScroll=scrollY-drag.scrollAtStart;
+  let slot=0;
+  for(const entry of drag.otherRows){
+    if(clientY>=entry.center-deltaScroll)slot++;
   }
+  return slot;
 }
-function dragTarget(drag,y){
-  const others=[...drag.list.querySelectorAll(':scope > .swipe-item:not(.drag-source)')];
-  for(const other of others){
-    const r=other.getBoundingClientRect();
-    if(y<r.top+r.height/2)return other;
-  }
-  // Insert the marker after the final row, rather than appending it outside the list.
-  return null;
+function showDragSlot(drag,index){
+  if(drag.slot===index)return;
+  drag.slot=index;
+  const {sourceIndex,sourceHeight,rows,source}=drag;
+  rows.forEach((row,i)=>{
+    if(row===source)return;
+    const shift=index<sourceIndex && i>=index && i<sourceIndex ? sourceHeight :
+      index>sourceIndex && i>sourceIndex && i<=index ? -sourceHeight : 0;
+    row.style.transform=shift?`translate3d(0,${shift}px,0)`:'';
+  });
+  // Highlight the exact destination, even when two rows have different heights.
+  const marker=drag.marker;
+  let y;
+  if(index<sourceIndex){y=rows[index].getBoundingClientRect().top}
+  else if(index>sourceIndex){y=rows[index].getBoundingClientRect().bottom}
+  else {y=source.getBoundingClientRect().top}
+  // Use viewport coordinates so scrolling doesn't detach the insertion line.
+  marker.style.top=Math.round(y-2)+'px';
+  marker.style.left=drag.initialRect.left+'px';
+  marker.style.width=drag.initialRect.width+'px';
+  marker.style.opacity=index===sourceIndex?'0':'1';
 }
-function moveDragPlaceholder(drag,y){
-  const before=dragRects(drag.list,drag.row);
-  const target=dragTarget(drag,y);
-  if(target===drag.placeholder.nextElementSibling || (target===null&&drag.placeholder.nextElementSibling===null))return;
-  drag.list.insertBefore(drag.placeholder,target);
-  animateDragSiblings(before,drag.list,drag.row);
+function releaseTaskDrag(commit){
+  const drag=taskDrag;if(!drag)return;
+  taskDrag=null;
+  try{if(drag.handle.hasPointerCapture?.(drag.pointerId))drag.handle.releasePointerCapture(drag.pointerId)}catch(_){}
+  drag.source.classList.remove('drag-source');
+  for(const row of drag.rows){row.style.transform='';row.classList.remove('drag-reordering')}
+  drag.ghost.remove();drag.marker.remove();
+  // Reorder only after the actual pointer release, not after pointercancel.
+  if(!commit||!drag.moved||drag.slot===drag.sourceIndex)return;
+  suppressClick=Date.now()+650;
+  const ids=drag.rows.map(row=>row.dataset.swipeTask);
+  ids.splice(drag.sourceIndex,1);
+  ids.splice(drag.slot,0,drag.id);
+  const byId=new Map(db.tasks.map(t=>[t.id,t]));
+  const visible=new Set(ids);let next=0;
+  db.tasks=db.tasks.map(t=>visible.has(t.id)?byId.get(ids[next++]):t);
+  save();render();
 }
-dragApp.addEventListener('pointerdown',e=>{
+$('#app').addEventListener('pointerdown',e=>{
   const handle=e.target.closest('.drag-handle');
   if(!handle||e.button!==0||!cloudReady||taskDrag)return;
-  const row=handle.closest('.swipe-item'),list=row?.closest('.task-list');
-  if(!row||list?.dataset.sortable!=='yes')return;
+  const source=handle.closest('.swipe-item'),list=source?.closest('.task-list');
+  if(!source||list?.dataset.sortable!=='yes')return;
   e.preventDefault();hideTaskMenu();closeSwipes();
-  const rect=row.getBoundingClientRect();
-  const line=row.querySelector(':scope > .row');
+  const rows=[...list.querySelectorAll(':scope > .swipe-item')];
+  const sourceIndex=rows.indexOf(source);if(sourceIndex<0)return;
+  const initialRect=source.getBoundingClientRect();
+  const line=source.querySelector(':scope > .row');
   const lineRect=line.getBoundingClientRect();
-  const ghost=document.createElement('div');
-  ghost.className='drag-ghost';
-  // Copy only the task's visible header row (not the entire list item, subtasks or swipe controls).
+  const ghost=document.createElement('div');ghost.className='drag-ghost';
   ghost.append(line.cloneNode(true));
-  ghost.style.width=rect.width+'px';
-  ghost.style.height=lineRect.height+'px';
-  ghost.style.left=rect.left+'px';ghost.style.top=lineRect.top+'px';
+  ghost.style.width=initialRect.width+'px';ghost.style.height=lineRect.height+'px';
+  ghost.style.left=initialRect.left+'px';ghost.style.top=lineRect.top+'px';
   ghost.querySelectorAll('input,button').forEach(el=>{el.tabIndex=-1});
-  const placeholder=document.createElement('div');
-  placeholder.className='task-drop-placeholder';
-  placeholder.style.height=rect.height+'px';
-  list.insertBefore(placeholder,row);
-  row.classList.add('drag-source'); // display:none; the #app stays mounted to receive pointer events.
-  document.body.append(ghost);
-  taskDrag={row,list,placeholder,ghost,pointerId:e.pointerId,startY:e.clientY,lastY:e.clientY,moved:false};
-  try{dragApp.setPointerCapture(e.pointerId)}catch(_){}
+  const marker=document.createElement('div');marker.className='drag-insertion-line';
+  document.body.append(ghost,marker);
+  const otherRows=rows.filter(el=>el!==source).map(el=>({
+    element:el,center:(el.getBoundingClientRect().top+el.getBoundingClientRect().bottom)/2
+  }));
+  taskDrag={handle,source,list,rows,otherRows,marker,ghost,initialRect,
+    sourceHeight:initialRect.height,sourceIndex,slot:sourceIndex,
+    id:source.dataset.swipeTask,pointerId:e.pointerId,startY:e.clientY,
+    startX:e.clientX,scrollAtStart:scrollY,moved:false};
+  source.classList.add('drag-source');
+  rows.forEach(row=>{if(row!==source)row.classList.add('drag-reordering')});
+  // The actual pressed button remains in the document for the entire drag.
+  try{handle.setPointerCapture(e.pointerId)}catch(_){}
 });
-document.addEventListener('pointermove',e=>{
+window.addEventListener('pointermove',e=>{
   const drag=taskDrag;if(!drag||e.pointerId!==drag.pointerId)return;
-  e.preventDefault();
-  drag.lastY=e.clientY;
-  const offset=e.clientY-drag.startY;
-  if(Math.abs(offset)>5)drag.moved=true;
-  drag.ghost.style.transform=`translate3d(0,${offset}px,0)`;
-  if(drag.moved)moveDragPlaceholder(drag,e.clientY);
-  // Keep the edge usable for long lists without interrupting the pointer gesture.
+  if(e.cancelable)e.preventDefault();
+  const dx=e.clientX-drag.startX,dy=e.clientY-drag.startY;
+  if(Math.hypot(dx,dy)>6)drag.moved=true;
+  drag.ghost.style.transform=`translate3d(${dx}px,${dy}px,0)`;
+  if(drag.moved)showDragSlot(drag,dragCandidate(drag,e.clientY));
   const viewport=window.visualViewport?.height||innerHeight;
   if(e.clientY>viewport-65)window.scrollBy(0,9);
   else if(e.clientY<65)window.scrollBy(0,-9);
 },{passive:false});
-function finishTaskDrag(e){
-  const drag=taskDrag;if(!drag||e.pointerId!==drag.pointerId)return;
-  taskDrag=null;
-  const canceled=e.type==='pointercancel';
-  try{if(dragApp.hasPointerCapture(e.pointerId))dragApp.releasePointerCapture(e.pointerId)}catch(_){}
-  // Restore the original row, whether the gesture commits or is canceled.
-  if(!canceled&&drag.moved)drag.list.insertBefore(drag.row,drag.placeholder);
-  drag.row.classList.remove('drag-source');
-  drag.placeholder.remove();drag.ghost.remove();
-  if(canceled||!drag.moved)return;
-  suppressClick=Date.now()+600;
-  const visibleIds=[...drag.list.querySelectorAll(':scope > .swipe-item')].map(el=>el.dataset.swipeTask);
-  // Keep tasks not present in the current filtered list in their existing positions.
-  const byId=new Map(db.tasks.map(t=>[t.id,t]));const visible=new Set(visibleIds);let i=0;
-  db.tasks=db.tasks.map(t=>visible.has(t.id)?byId.get(visibleIds[i++]):t);
-  save();render();
-}
-document.addEventListener('pointerup',finishTaskDrag);
-document.addEventListener('pointercancel',finishTaskDrag);
+window.addEventListener('pointerup',e=>{
+  if(taskDrag&&e.pointerId===taskDrag.pointerId)releaseTaskDrag(true);
+});
+window.addEventListener('pointercancel',e=>{
+  if(taskDrag&&e.pointerId===taskDrag.pointerId)releaseTaskDrag(false);
+});
+window.addEventListener('blur',()=>releaseTaskDrag(false));
 
 function enhanceFields(root){root.querySelectorAll('input[type=date]').forEach(input=>{input.type='hidden';let b=document.createElement('button');b.type='button';b.className='date-trigger';let update=()=>{b.textContent=input.value?fmt(input.value,{day:'numeric',month:'long',year:'numeric'}):'Выбрать дату'};update();input.after(b);b.onclick=()=>openDate(input,update)});root.querySelectorAll('input[data-decimal]').forEach(i=>i.addEventListener('input',()=>{let s=i.value.replace(/[^0-9.,]/g,'').replace(/([.,].*)[.,]/g,'$1');i.value=s}));}
 function openDate(input,update){let chosen=input.value||today(),current=month(chosen);let d=document.createElement('dialog');d.className='date-dialog';document.body.append(d);function shut(){d.close();d.remove()}function draw(){let first=week(current),last=end('month',current);d.innerHTML=`<div class="row between"><button data-delta="-1" aria-label="Предыдущий месяц">‹</button><b>${fmt(current,{month:'long',year:'numeric'})}</b><button data-delta="1" aria-label="Следующий месяц">›</button></div><div class="calendar">${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(x=>`<small>${x}</small>`).join('')}${range(first,add(last,6-((parse(last).getDay()+6)%7))).map(s=>`<button type="button" data-pick="${s}" class="${s===chosen?'active':''} ${month(s)!==current?'dim':''}" ${input.max&&s>input.max?'disabled':''}>${parse(s).getDate()}</button>`).join('')}</div><div class="row between"><button data-cancel>Отмена</button><button class="primary" data-ok>Готово</button></div>`}d.onclick=e=>{let b=e.target.closest('button');if(b){if(b.dataset.delta){current=shiftMonth(current,+b.dataset.delta);draw()}else if(b.dataset.pick){chosen=b.dataset.pick;draw()}else if('cancel'in b.dataset)shut();else if('ok'in b.dataset){input.value=chosen;update();shut()}}else if(e.target===d){let r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)shut()}};d.oncancel=e=>{e.preventDefault();shut()};draw();d.showModal();d.tabIndex=-1;d.focus({preventScroll:true})}
