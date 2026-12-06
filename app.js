@@ -223,50 +223,91 @@ function stopPasteHold(){clearTimeout(pasteHold?.timer);pasteHold=null}
 document.addEventListener('pointerup',stopPasteHold,{passive:true});
 document.addEventListener('pointercancel',stopPasteHold,{passive:true});
 
-// v0.8: drag only from the six-dot handle. Swipe-to-delete remains on the row.
+// v0.8.1: keep pointer capture on the stable #app, never on a row that moves.
+// A lightweight placeholder is the only element reordered during the gesture;
+// the database and real row are changed only after the pointer is released.
 let taskDrag=null;
-$('#app').addEventListener('pointerdown',e=>{
+const dragApp=$('#app');
+function dragRects(list,skip){
+  return new Map([...list.querySelectorAll(':scope > .swipe-item')]
+    .filter(el=>el!==skip).map(el=>[el,el.getBoundingClientRect().top]));
+}
+function animateDragSiblings(before,list,skip){
+  if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  for(const [el,top] of before){
+    if(el===skip||!el.isConnected)continue;
+    const diff=top-el.getBoundingClientRect().top;
+    if(Math.abs(diff)>1)el.animate([{transform:`translateY(${diff}px)`},{transform:'translateY(0)'}],{duration:165,easing:'cubic-bezier(.2,.8,.2,1)'});
+  }
+}
+function dragTarget(drag,y){
+  const others=[...drag.list.querySelectorAll(':scope > .swipe-item:not(.drag-source)')];
+  for(const other of others){
+    const r=other.getBoundingClientRect();
+    if(y<r.top+r.height/2)return other;
+  }
+  // Insert the marker after the final row, rather than appending it outside the list.
+  return null;
+}
+function moveDragPlaceholder(drag,y){
+  const before=dragRects(drag.list,drag.row);
+  const target=dragTarget(drag,y);
+  if(target===drag.placeholder.nextElementSibling || (target===null&&drag.placeholder.nextElementSibling===null))return;
+  drag.list.insertBefore(drag.placeholder,target);
+  animateDragSiblings(before,drag.list,drag.row);
+}
+dragApp.addEventListener('pointerdown',e=>{
   const handle=e.target.closest('.drag-handle');
-  if(!handle||e.button!==0||!cloudReady)return;
+  if(!handle||e.button!==0||!cloudReady||taskDrag)return;
   const row=handle.closest('.swipe-item'),list=row?.closest('.task-list');
   if(!row||list?.dataset.sortable!=='yes')return;
   e.preventDefault();hideTaskMenu();closeSwipes();
   const rect=row.getBoundingClientRect();
-  const ghost=row.cloneNode(true);
-  ghost.className='drag-ghost';ghost.removeAttribute('style');
-  ghost.style.width=rect.width+'px';ghost.style.left=rect.left+'px';ghost.style.top=rect.top+'px';
+  const line=row.querySelector(':scope > .row');
+  const lineRect=line.getBoundingClientRect();
+  const ghost=document.createElement('div');
+  ghost.className='drag-ghost';
+  // Copy only the task's visible header row (not the entire list item, subtasks or swipe controls).
+  ghost.append(line.cloneNode(true));
+  ghost.style.width=rect.width+'px';
+  ghost.style.height=lineRect.height+'px';
+  ghost.style.left=rect.left+'px';ghost.style.top=lineRect.top+'px';
   ghost.querySelectorAll('input,button').forEach(el=>{el.tabIndex=-1});
+  const placeholder=document.createElement('div');
+  placeholder.className='task-drop-placeholder';
+  placeholder.style.height=rect.height+'px';
+  list.insertBefore(placeholder,row);
+  row.classList.add('drag-source'); // display:none; the #app stays mounted to receive pointer events.
   document.body.append(ghost);
-  row.classList.add('drag-source');
-  taskDrag={handle,row,list,ghost,pointerId:e.pointerId,startY:e.clientY,lastY:e.clientY,startRect:rect,moved:false};
-  try{handle.setPointerCapture(e.pointerId)}catch(_){}
+  taskDrag={row,list,placeholder,ghost,pointerId:e.pointerId,startY:e.clientY,lastY:e.clientY,moved:false};
+  try{dragApp.setPointerCapture(e.pointerId)}catch(_){}
 });
 document.addEventListener('pointermove',e=>{
   const drag=taskDrag;if(!drag||e.pointerId!==drag.pointerId)return;
-  e.preventDefault();drag.lastY=e.clientY;
+  e.preventDefault();
+  drag.lastY=e.clientY;
   const offset=e.clientY-drag.startY;
   if(Math.abs(offset)>5)drag.moved=true;
-  drag.ghost.style.transform=`translateY(${offset}px)`;
-  const rows=[...drag.list.querySelectorAll(':scope > .swipe-item:not(.drag-source)')];
-  for(const other of rows){
-    const r=other.getBoundingClientRect();
-    if(e.clientY>=r.top&&e.clientY<=r.bottom){
-      if(e.clientY<r.top+r.height/2)drag.list.insertBefore(drag.row,other);
-      else drag.list.insertBefore(drag.row,other.nextSibling);
-      break;
-    }
-  }
-  if(e.clientY>innerHeight-65)window.scrollBy(0,12);
-  else if(e.clientY<65)window.scrollBy(0,-12);
+  drag.ghost.style.transform=`translate3d(0,${offset}px,0)`;
+  if(drag.moved)moveDragPlaceholder(drag,e.clientY);
+  // Keep the edge usable for long lists without interrupting the pointer gesture.
+  const viewport=window.visualViewport?.height||innerHeight;
+  if(e.clientY>viewport-65)window.scrollBy(0,9);
+  else if(e.clientY<65)window.scrollBy(0,-9);
 },{passive:false});
 function finishTaskDrag(e){
   const drag=taskDrag;if(!drag||e.pointerId!==drag.pointerId)return;
-  taskDrag=null;drag.ghost.remove();drag.row.classList.remove('drag-source');
-  try{if(drag.handle.hasPointerCapture(e.pointerId))drag.handle.releasePointerCapture(e.pointerId)}catch(_){}
-  if(!drag.moved)return;
+  taskDrag=null;
+  const canceled=e.type==='pointercancel';
+  try{if(dragApp.hasPointerCapture(e.pointerId))dragApp.releasePointerCapture(e.pointerId)}catch(_){}
+  // Restore the original row, whether the gesture commits or is canceled.
+  if(!canceled&&drag.moved)drag.list.insertBefore(drag.row,drag.placeholder);
+  drag.row.classList.remove('drag-source');
+  drag.placeholder.remove();drag.ghost.remove();
+  if(canceled||!drag.moved)return;
   suppressClick=Date.now()+600;
   const visibleIds=[...drag.list.querySelectorAll(':scope > .swipe-item')].map(el=>el.dataset.swipeTask);
-  // Reorder only the tasks visible in this list; preserve all other task positions.
+  // Keep tasks not present in the current filtered list in their existing positions.
   const byId=new Map(db.tasks.map(t=>[t.id,t]));const visible=new Set(visibleIds);let i=0;
   db.tasks=db.tasks.map(t=>visible.has(t.id)?byId.get(visibleIds[i++]):t);
   save();render();

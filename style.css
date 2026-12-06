@@ -82,3 +82,12 @@ html,body{max-width:100%;overflow-x:clip;touch-action:pan-y}button,a,input,selec
 .paste-strip .paste-clear{background:transparent;color:var(--muted);padding:4px 8px;font-size:22px}
 .copy-notice{position:fixed;z-index:104;bottom:calc(94px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;padding:12px 15px;border-radius:13px;background:#332a4c;border:1px solid #574c70;box-shadow:0 8px 24px #0009;font-size:13px;text-align:center}
 @media(prefers-reduced-motion:reduce){.drag-ghost{transition:none}}
+
+/* v0.8.1: same-size drag preview, independent of the original task container */
+.task-list>.task.drag-source{display:none!important}
+.task-drop-placeholder{box-sizing:border-box;min-height:60px;border:1px solid #6f5daa;border-radius:11px;background:rgba(169,143,242,.065);margin:0;pointer-events:none}
+.drag-ghost{box-sizing:border-box;padding:0!important;z-index:101;opacity:1;border:1px solid #8e75dd;border-radius:11px;box-shadow:0 6px 20px #0006;transform-origin:center;will-change:transform}
+.drag-ghost>.row{box-sizing:border-box;display:flex;align-items:center;width:100%;height:100%;min-height:0!important;padding:8px 12px!important;gap:9px!important;border:0;background:var(--card);border-radius:11px}
+.drag-ghost>.row .taskname{flex:1;min-width:0;font-size:16px;line-height:1.35;text-align:left;background:transparent;padding:0}
+.drag-ghost>.row .trash{visibility:visible}
+.drag-ghost .drag-handle{visibility:visible;pointer-events:none}
