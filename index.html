@@ -1,1 +1,18 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="theme-color" content="#101014"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon.png"><link rel="stylesheet" href="style.css"><title>Мои планы</title></head><body><section id="account" class="account"><div class="splash"><div class="splash-ring"><div class="login-logo">✓</div></div><h1>Мои планы</h1><p id="sync-status" role="status">Загрузка приложения…</p></div></section><main id="app" hidden></main><nav id="nav" hidden></nav><dialog id="modal"></dialog><script src="app.js"></script><script type="module" src="cloud.js"></script></body></html>
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="theme-color" content="#101014"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="manifest.json?v=085"><link rel="apple-touch-icon" href="icon.png?v=085"><link rel="stylesheet" href="style.css?v=085"><title>Мои планы</title></head><body><section id="account" class="account"><div class="splash"><div class="splash-ring"><div class="login-logo">✓</div></div><h1>Мои планы</h1><p id="sync-status" role="status">Загрузка приложения…</p></div></section><main id="app" hidden></main><nav id="nav" hidden></nav><dialog id="modal"></dialog><script src="app.js?v=085"></script><script type="module" src="cloud.js?v=085"></script><script>
+(function(){
+  var timer=setTimeout(function(){
+    var a=document.getElementById('account');
+    if(!a||a.hidden)return;
+    var title=a.querySelector('#sync-status');
+    // Do not overwrite actual authentication screen. Only the loader has .splash.
+    if(!a.querySelector('.splash'))return;
+    if(title)title.textContent='Не удалось завершить загрузку. Проверь подключение и повтори попытку.';
+    if(!a.querySelector('#loading-retry')){
+      var b=document.createElement('button');b.id='loading-retry';b.type='button';b.className='primary';
+      b.textContent='Повторить загрузку';b.style.marginTop='18px';
+      b.onclick=function(){location.reload()};a.querySelector('.splash').append(b);
+    }
+  },20000);
+  window.addEventListener('pagehide',function(){clearTimeout(timer)},{once:true});
+})();
+</script></body></html>

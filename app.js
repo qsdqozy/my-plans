@@ -4,7 +4,7 @@ const iso=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.ge
 const periods={day:'На день',week:'На неделю',month:'На месяц',year:'На год',none:'Без срока'}, repeats={none:'Не повторять',day:'Каждый день',week:'Каждую неделю',month:'Каждый месяц',year:'Каждый год'}, durations={'3d':'3 дня','7d':'1 неделя','1m':'1 месяц','3m':'3 месяца','6m':'6 месяцев','12m':'1 год',forever:'Бессрочно'}, metrics=[['weight','Вес','кг'],['shoulders','Плечи','см'],['chest','Грудь','см'],['arm','Бицепс','см'],['forearm','Предплечье','см'],['wrist','Запястье','см'],['waist','Талия','см'],['thigh','Бедро','см'],['calf','Икра','см']];
 let db={tasks:[],states:{},measures:[]};
 let cloudReady=false;
-window.plannerBridge={get:()=>structuredClone(db),set:(value)=>{db=value;render()},ready:(v)=>{cloudReady=v;if(!v){document.querySelector('.undo-toast')?.remove();document.querySelectorAll('.date-dialog').forEach(d=>d.remove())}},close:()=>{if($('#modal').open)$('#modal').close()},refresh:()=>render(),home:()=>{tab='today';render()}};
+window.plannerBridge={get:()=>structuredClone(db),set:(value)=>{db=value;render()},dragging:()=>Boolean(taskDrag),ready:(v)=>{cloudReady=v;if(!v){document.querySelector('.undo-toast')?.remove();document.querySelectorAll('.date-dialog').forEach(d=>d.remove())}},close:()=>{if($('#modal').open)$('#modal').close()},refresh:()=>render(),home:()=>{tab='today';render()}};
 let tab='today',planDate=today(),selected=today(),cal=month(selected),filter='day',anchor=today(),stat='week',statAnchor=today(),bodyPeriod='all',metric='weight';
 let restoring=false;
 const viewState=()=>({tab,planDate,selected,cal,filter,anchor,stat,statAnchor,bodyPeriod,metric});
@@ -15,9 +15,10 @@ function restoreNavigation(h){if(!h||h.planner!==3)return;restoring=true;try{({t
 window.addEventListener('popstate',e=>restoreNavigation(e.state));
 function save(){
   if(!cloudReady)return;
-  // Firestore stores each task as an independent document, so array position alone
-  // cannot survive a snapshot. Persist the complete global order on every edit.
-  db.tasks.forEach((task,index)=>{task.sortOrder=index});
+  // Do not renumber every task on each save: that creates many competing
+  // Firestore writes and makes a single drag vulnerable to stale snapshots.
+  let highest=Math.max(-1024,...db.tasks.filter(t=>Number.isFinite(t.sortOrder)).map(t=>t.sortOrder));
+  for(const task of db.tasks)if(!Number.isFinite(task.sortOrder))task.sortOrder=(highest+=1024);
   window.plannerCloud?.save(structuredClone(db));
 }
 function limit(t){if(t.duration==='forever'||!t.duration)return '9999-12-31';return t.duration.endsWith('d')?add(t.date,parseInt(t.duration)-1):add(shiftMonth(t.date,parseInt(t.duration)),-1)}
@@ -233,11 +234,13 @@ document.addEventListener('pointercancel',stopPasteHold,{passive:true});
 // Rows only receive a temporary visual transform; the task array and DOM are updated on release.
 let taskDrag=null;
 function dragCandidate(drag,clientY){
-  // Use fixed, untransformed row centers, adjusted for page scrolling.
+  // Use pointer-to-row relative offset so picking up a task anywhere on the
+  // handle doesn't instantly shift its insertion slot.
+  const desiredCenter=clientY-drag.grabOffsetY+drag.initialRect.height/2;
   const deltaScroll=scrollY-drag.scrollAtStart;
   let slot=0;
   for(const entry of drag.otherRows){
-    if(clientY>=entry.center-deltaScroll)slot++;
+    if(desiredCenter>=entry.center-deltaScroll)slot++;
   }
   return slot;
 }
@@ -251,17 +254,40 @@ function showDragSlot(drag,index){
       index>sourceIndex && i>sourceIndex && i<=index ? -sourceHeight : 0;
     row.style.transform=shift?`translate3d(0,${shift}px,0)`:'';
   });
-  // Highlight the exact destination, even when two rows have different heights.
   const marker=drag.marker;
   let y;
-  if(index<sourceIndex){y=rows[index].getBoundingClientRect().top}
-  else if(index>sourceIndex){y=rows[index].getBoundingClientRect().bottom}
-  else {y=source.getBoundingClientRect().top}
-  // Use viewport coordinates so scrolling doesn't detach the insertion line.
-  marker.style.top=Math.round(y-2)+'px';
+  // Original rects are stable; transformed neighbors are not used for hit testing.
+  if(index<sourceIndex){y=drag.rects[index].top}
+  else if(index>sourceIndex){y=drag.rects[index].bottom}
+  else {y=drag.initialRect.top}
+  marker.style.top=Math.round(y-2-(scrollY-drag.scrollAtStart))+'px';
   marker.style.left=drag.initialRect.left+'px';
   marker.style.width=drag.initialRect.width+'px';
   marker.style.opacity=index===sourceIndex?'0':'1';
+}
+function moveTaskByVisibleOrder(ids,sourceId){
+  // First establish the *exact* final global sequence, preserving tasks not
+  // visible in this particular day/filter in their existing slots.
+  const visible=new Set(ids), byId=new Map(db.tasks.map(t=>[t.id,t]));
+  let next=0;
+  const ordered=db.tasks.map(t=>visible.has(t.id)?byId.get(ids[next++]):t);
+  const index=ordered.findIndex(t=>t.id===sourceId);
+  if(index<0)return false;
+  const moving=ordered[index];
+  const lower=index?ordered[index-1].sortOrder:null;
+  const upper=index<ordered.length-1?ordered[index+1].sortOrder:null;
+  // Only one task's rank normally changes: a single atomic Firestore write.
+  let rank;
+  if(lower===null&&upper===null)rank=0;
+  else if(lower===null)rank=upper-1024;
+  else if(upper===null)rank=lower+1024;
+  else rank=(lower+upper)/2;
+  if(!Number.isFinite(rank)||lower!==null&&rank<=lower||upper!==null&&rank>=upper){
+    // Extremely unlikely precision exhaustion or legacy duplicate ranks.
+    ordered.forEach((t,i)=>{t.sortOrder=i*1024});
+  }else moving.sortOrder=rank;
+  db.tasks=ordered;
+  return true;
 }
 function releaseTaskDrag(commit){
   const drag=taskDrag;if(!drag)return;
@@ -270,16 +296,17 @@ function releaseTaskDrag(commit){
   drag.source.classList.remove('drag-source');
   for(const row of drag.rows){row.style.transform='';row.classList.remove('drag-reordering')}
   drag.ghost.remove();drag.marker.remove();
-  // Reorder only after the actual pointer release, not after pointercancel.
-  if(!commit||!drag.moved||drag.slot===drag.sourceIndex)return;
-  suppressClick=Date.now()+650;
-  const ids=drag.rows.map(row=>row.dataset.swipeTask);
-  ids.splice(drag.sourceIndex,1);
-  ids.splice(drag.slot,0,drag.id);
-  const byId=new Map(db.tasks.map(t=>[t.id,t]));
-  const visible=new Set(ids);let next=0;
-  db.tasks=db.tasks.map(t=>visible.has(t.id)?byId.get(ids[next++]):t);
-  save();render();
+  suppressClick=Date.now()+500;
+  if(commit&&drag.moved&&drag.slot!==drag.sourceIndex){
+    const ids=drag.rows.map(row=>row.dataset.swipeTask);
+    ids.splice(drag.sourceIndex,1);
+    ids.splice(drag.slot,0,drag.id);
+    if(moveTaskByVisibleOrder(ids,drag.id))save();
+  }
+  // A queued snapshot must never displace a still-held task. Reconcile only
+  // after release; local outstanding writes remain authoritative until ack.
+  window.plannerCloud?.onDragEnd?.();
+  render();
 }
 $('#app').addEventListener('pointerdown',e=>{
   const handle=e.target.closest('.drag-handle');
@@ -303,7 +330,9 @@ $('#app').addEventListener('pointerdown',e=>{
     element:el,center:(el.getBoundingClientRect().top+el.getBoundingClientRect().bottom)/2
   }));
   taskDrag={handle,source,list,rows,otherRows,marker,ghost,initialRect,
+    rects:rows.map(row=>row.getBoundingClientRect()),
     sourceHeight:initialRect.height,sourceIndex,slot:sourceIndex,
+    grabOffsetY:e.clientY-initialRect.top,
     id:source.dataset.swipeTask,pointerId:e.pointerId,startY:e.clientY,
     startX:e.clientX,scrollAtStart:scrollY,moved:false};
   source.classList.add('drag-source');
@@ -315,7 +344,7 @@ window.addEventListener('pointermove',e=>{
   const drag=taskDrag;if(!drag||e.pointerId!==drag.pointerId)return;
   if(e.cancelable)e.preventDefault();
   const dx=e.clientX-drag.startX,dy=e.clientY-drag.startY;
-  if(Math.hypot(dx,dy)>6)drag.moved=true;
+  if(Math.hypot(dx,dy)>9)drag.moved=true;
   drag.ghost.style.transform=`translate3d(${dx}px,${dy}px,0)`;
   if(drag.moved)showDragSlot(drag,dragCandidate(drag,e.clientY));
   const viewport=window.visualViewport?.height||innerHeight;
@@ -333,7 +362,7 @@ window.addEventListener('blur',()=>releaseTaskDrag(false));
 function enhanceFields(root){root.querySelectorAll('input[type=date]').forEach(input=>{input.type='hidden';let b=document.createElement('button');b.type='button';b.className='date-trigger';let update=()=>{b.textContent=input.value?fmt(input.value,{day:'numeric',month:'long',year:'numeric'}):'Выбрать дату'};update();input.after(b);b.onclick=()=>openDate(input,update)});root.querySelectorAll('input[data-decimal]').forEach(i=>i.addEventListener('input',()=>{let s=i.value.replace(/[^0-9.,]/g,'').replace(/([.,].*)[.,]/g,'$1');i.value=s}));}
 function openDate(input,update){let chosen=input.value||today(),current=month(chosen);let d=document.createElement('dialog');d.className='date-dialog';document.body.append(d);function shut(){d.close();d.remove()}function draw(){let first=week(current),last=end('month',current);d.innerHTML=`<div class="row between"><button data-delta="-1" aria-label="Предыдущий месяц">‹</button><b>${fmt(current,{month:'long',year:'numeric'})}</b><button data-delta="1" aria-label="Следующий месяц">›</button></div><div class="calendar">${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(x=>`<small>${x}</small>`).join('')}${range(first,add(last,6-((parse(last).getDay()+6)%7))).map(s=>`<button type="button" data-pick="${s}" class="${s===chosen?'active':''} ${month(s)!==current?'dim':''}" ${input.max&&s>input.max?'disabled':''}>${parse(s).getDate()}</button>`).join('')}</div><div class="row between"><button data-cancel>Отмена</button><button class="primary" data-ok>Готово</button></div>`}d.onclick=e=>{let b=e.target.closest('button');if(b){if(b.dataset.delta){current=shiftMonth(current,+b.dataset.delta);draw()}else if(b.dataset.pick){chosen=b.dataset.pick;draw()}else if('cancel'in b.dataset)shut();else if('ok'in b.dataset){input.value=chosen;update();shut()}}else if(e.target===d){let r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)shut()}};d.oncancel=e=>{e.preventDefault();shut()};draw();d.showModal();d.tabIndex=-1;d.focus({preventScroll:true})}
 if(history.state?.planner===3)restoreNavigation(history.state);else{try{history.replaceState({planner:3,view:viewState(),modal:null,depth:0},'')}catch(e){console.warn(e)}render()}
-if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(console.warn);
+if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(console.warn);
 
 window.plannerSplash=function(text){let el=$('#account');el.className='account';el.innerHTML=`<div class="splash"><div class="splash-ring"><div class="login-logo">✓</div></div><h1>Мои планы</h1><p id="sync-status" role="status">${esc(text)}</p></div>`};
 // Keep the active form within the visual viewport on mobile keyboards.
