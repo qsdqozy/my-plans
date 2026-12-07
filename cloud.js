@@ -8,7 +8,23 @@ let profileUnsub=null, guest=false, profile={}, syncText='Загрузка…', 
 const empty=()=>({tasks:[],states:{},measures:[]});
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function flatten(data){const m=new Map();for(const t of data.tasks)m.set('task_'+t.id,{kind:'task',key:t.id,value:t});for(const [k,v] of Object.entries(data.states))m.set('state_'+k,{kind:'state',key:k,value:v});if(data.bodyStart)m.set('body_start',{kind:'bodyStart',value:data.bodyStart});for(const r of data.measures)m.set('measure_'+r.id,{kind:'measure',key:r.id,value:r});return m}
-function expand(m){const d=empty();for(const r of m.values()){if(r.kind==='task')d.tasks.push(r.value);else if(r.kind==='state')d.states[r.key]=r.value;else if(r.kind==='measure')d.measures.push(r.value);else if(r.kind==='bodyStart')d.bodyStart=r.value}return d}
+function expand(m){
+  const d=empty();
+  for(const r of m.values()){
+    if(r.kind==='task')d.tasks.push(r.value);
+    else if(r.kind==='state')d.states[r.key]=r.value;
+    else if(r.kind==='measure')d.measures.push(r.value);
+    else if(r.kind==='bodyStart')d.bodyStart=r.value;
+  }
+  // Existing accounts may have tasks without sortOrder (v0.8.2 and older).
+  // They keep their relative order; ranked tasks are restored from Firebase.
+  d.tasks.sort((a,b)=>{
+    const ai=Number.isFinite(a.sortOrder)?a.sortOrder:Number.MAX_SAFE_INTEGER;
+    const bi=Number.isFinite(b.sortOrder)?b.sortOrder:Number.MAX_SAFE_INTEGER;
+    return ai-bi;
+  });
+  return d;
+}
 function status(s){syncText=s;const el=document.querySelector('#sync-status');if(el)el.textContent=s}
 function err(e){const codes={'auth/invalid-credential':'Неверная почта или пароль.','auth/email-already-in-use':'Этот адрес уже зарегистрирован.','auth/weak-password':'Пароль должен содержать не менее 6 символов.','auth/popup-blocked':'Разрешите всплывающие окна или войдите по почте.','auth/network-request-failed':'Нет подключения к интернету.','auth/popup-closed-by-user':'Окно входа закрыто.','auth/invalid-email':'Проверьте адрес почты.'};return codes[e.code]||('Ошибка: '+(e.code||e.message))}
 function showLogin(message=''){account.hidden=false;guest=false;ready=false;bridge.ready(false);bridge.close();main.hidden=true;nav.hidden=true;account.className='account login';account.innerHTML=`<div class="login-card"><div class="login-logo">✓</div><h1>Мои планы</h1><p class="muted">Все твои задачи в одном месте</p><form id="authform">${mode==='register'?'<label class="field">Имя<input name="displayName" maxlength="60" required autocomplete="name"></label>':''}<label class="field">Электронная почта<input type="email" name="email" required autocomplete="email"></label>${mode==='reset'?'':`<label class="field">Пароль<input type="password" name="password" required minlength="6" autocomplete="${mode==='register'?'new-password':'current-password'}"></label>`}<button class="primary wide">${mode==='register'?'Создать аккаунт':mode==='reset'?'Отправить письмо':'Войти'}</button></form><p id="auth-message" role="status" class="muted"></p>${mode==='login'?'<button id="google" class="wide">Войти через Google</button><button id="register" class="wide">Создать аккаунт</button><button id="reset" class="wide">Забыли пароль?</button><button id="guest" class="wide guest-button">Продолжить без аккаунта</button>':'<button id="backlogin" class="wide">Вернуться ко входу</button>'}</div>`;document.querySelector('#auth-message').textContent=message;

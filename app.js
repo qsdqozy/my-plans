@@ -13,7 +13,13 @@ function rememberModal(route){if(restoring)return;let old=history.state;try{hist
 function closeModal(all=false){let m=$('#modal');if(m.open)m.close();let h=history.state;if(h?.planner===3&&h.depth>0)history.go(all?-h.depth:-1)}
 function restoreNavigation(h){if(!h||h.planner!==3)return;restoring=true;try{({tab,planDate,selected,cal,filter,anchor,stat,statAnchor,bodyPeriod,metric}=h.view);let m=$('#modal');if(m.open)m.close();render();let r=h.modal,t=r?.id&&db.tasks.find(x=>x.id===r.id);if(r?.kind==='baseline')chooseBaseline();else if(r?.kind==='task'&&(!r.id||t))taskEditor(t||null,r.date);else if(r?.kind==='move'&&t)move(t,r.date);else if(r?.kind==='delete'&&t)remove(t,r.date);else if(r?.kind==='measure'&&(r.id==='new'||db.measures.some(x=>x.id===r.id)))measure(r.id)}finally{restoring=false}}
 window.addEventListener('popstate',e=>restoreNavigation(e.state));
-function save(){if(cloudReady)window.plannerCloud?.save(structuredClone(db));}
+function save(){
+  if(!cloudReady)return;
+  // Firestore stores each task as an independent document, so array position alone
+  // cannot survive a snapshot. Persist the complete global order on every edit.
+  db.tasks.forEach((task,index)=>{task.sortOrder=index});
+  window.plannerCloud?.save(structuredClone(db));
+}
 function limit(t){if(t.duration==='forever'||!t.duration)return '9999-12-31';return t.duration.endsWith('d')?add(t.date,parseInt(t.duration)-1):add(shiftMonth(t.date,parseInt(t.duration)),-1)}
 function occurs(t,d){if(t.period!=='day'||d<t.date||t.until&&d>=t.until||t.skip?.includes(d))return false;if(t.repeat==='none')return d===t.date;if(d>limit(t))return false;let a=parse(t.date),b=parse(d),diff=Math.round((Date.UTC(b.getFullYear(),b.getMonth(),b.getDate())-Date.UTC(a.getFullYear(),a.getMonth(),a.getDate()))/864e5);if(t.repeat==='day')return true;if(t.repeat==='week')return diff%7===0;let m=(b.getFullYear()-a.getFullYear())*12+b.getMonth()-a.getMonth();return (t.repeat==='month'||m%12===0)&&shiftMonth(t.date,m)===d}
 function occurrence(t,d){let key=t.id+'@'+d;return {t,d,key,state:db.states[key]||{done:false,subs:[]}}}
@@ -22,8 +28,7 @@ function goals(p,a){let s=start(p,a);return db.tasks.filter(t=>t.period===p&&(p=
 function range(a,b){let out=[];for(let d=a;d<=b;d=add(d,1))out.push(d);return out}
 function score(items){let n=items.length,k=items.filter(x=>x.state.done).length;return {n,k,p:n?Math.round(k/n*100):0}}
 function progress(items,title){let {n,k,p}=score(items);return `<div class="card row"><div class="grow"><h3>${title}</h3><p class="muted">${n?`Выполнено ${k} из ${n}`:'Нет задач'}</p><div class="progress"><span style="width:${p}%"></span></div></div><div class="ring" style="--p:${p}"><b>${p}%</b></div></div>`}
-// v0.8: ordering is represented by the order of task objects in db.tasks.
-// This keeps the existing Firebase schema compatible with v0.7.
+// v0.8.3: persist sortOrder on each task because Firestore does not preserve array order across records.
 let copiedTask=null;
 function dragHandle(){return `<button type="button" class="drag-handle" aria-label="Перетащить задачу" title="Перетащить задачу"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></svg></button>`}
 function list(items,reorder=true){
