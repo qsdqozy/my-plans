@@ -1,7 +1,7 @@
 // My Plans v0.8.5: version-pinned, network-first PWA cache.
-const VERSION='0.8.5';
+const VERSION='0.8.6';
 const CACHE='my-plans-build-'+VERSION;
-const ASSETS=['./index.html','./style.css?v=085','./app.js?v=085','./cloud.js?v=085','./manifest.json?v=085','./icon.png?v=085','./icon512.png?v=085'];
+const ASSETS=['./index.html','./style.css?v=086','./app.js?v=086','./cloud.js?v=086','./manifest.json?v=086','./icon.png?v=086','./icon512.png?v=086'];
 const ROOT=new URL('./',self.registration.scope);
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{

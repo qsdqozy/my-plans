@@ -128,3 +128,4 @@ onAuthStateChanged(auth,u=>{generation++;const gen=generation;queuedSnapshot=nul
   }
   applyLatestSnapshot();
 },e=>{status(err(e));if(!ready)status('Не удалось загрузить данные: '+err(e))})
+});
