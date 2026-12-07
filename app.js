@@ -11,7 +11,7 @@ const viewState=()=>({tab,planDate,selected,cal,filter,anchor,stat,statAnchor,bo
 function rememberView(){if(restoring)return;let view=viewState(),old=history.state;if(old?.planner===3&&JSON.stringify(old.view)===JSON.stringify(view))return;try{history.pushState({planner:3,view,modal:null,depth:0},'')}catch(e){console.warn(e)}}
 function rememberModal(route){if(restoring)return;let old=history.state;try{history.pushState({planner:3,view:viewState(),modal:route,depth:(old?.depth||0)+1},'')}catch(e){console.warn(e)}}
 function closeModal(all=false){let m=$('#modal');if(m.open)m.close();let h=history.state;if(h?.planner===3&&h.depth>0)history.go(all?-h.depth:-1)}
-function restoreNavigation(h){if(!h||h.planner!==3)return;restoring=true;try{({tab,planDate,selected,cal,filter,anchor,stat,statAnchor,bodyPeriod,metric}=h.view);let m=$('#modal');if(m.open)m.close();render();let r=h.modal,t=r?.id&&db.tasks.find(x=>x.id===r.id);if(r?.kind==='baseline')chooseBaseline();else if(r?.kind==='task'&&(!r.id||t))taskEditor(t||null,r.date);else if(r?.kind==='move'&&t)move(t,r.date);else if(r?.kind==='delete'&&t)remove(t,r.date);else if(r?.kind==='measure'&&(r.id==='new'||db.measures.some(x=>x.id===r.id)))measure(r.id)}finally{restoring=false}}
+function restoreNavigation(h){if(!h||h.planner!==3)return;restoring=true;try{({tab,planDate,selected,cal,filter,anchor,stat,statAnchor,bodyPeriod,metric}=h.view);let m=$('#modal');if(m.open)m.close();render();let r=h.modal,t=r?.id&&db.tasks.find(x=>x.id===r.id);if(r?.kind==='bulkmove')bulkMove();else if(r?.kind==='baseline')chooseBaseline();else if(r?.kind==='task'&&(!r.id||t))taskEditor(t||null,r.date);else if(r?.kind==='move'&&t)move(t,r.date);else if(r?.kind==='delete'&&t)remove(t,r.date);else if(r?.kind==='measure'&&(r.id==='new'||db.measures.some(x=>x.id===r.id)))measure(r.id)}finally{restoring=false}}
 window.addEventListener('popstate',e=>restoreNavigation(e.state));
 function save(){
   if(!cloudReady)return;
@@ -30,22 +30,31 @@ function range(a,b){let out=[];for(let d=a;d<=b;d=add(d,1))out.push(d);return ou
 function score(items){let n=items.length,k=items.filter(x=>x.state.done).length;return {n,k,p:n?Math.round(k/n*100):0}}
 function progress(items,title){let {n,k,p}=score(items);return `<div class="card row"><div class="grow"><h3>${title}</h3><p class="muted">${n?`Выполнено ${k} из ${n}`:'Нет задач'}</p><div class="progress"><span style="width:${p}%"></span></div></div><div class="ring" style="--p:${p}"><b>${p}%</b></div></div>`}
 // v0.8.3: persist sortOrder on each task because Firestore does not preserve array order across records.
-let copiedTask=null;
+let copiedTasks=[];
+let selecting=false;
+const selectedTasks=new Map();
+function selectionKey(id,d){return id+'@'+(d||'none')}
+function leaveSelection(){selecting=false;selectedTasks.clear();render()}
+function selectedEntries(){return [...selectedTasks.values()].filter(e=>db.tasks.some(t=>t.id===e.id))}
+function beginSelection(id,d){selecting=true;selectedTasks.set(selectionKey(id,d),{id,d});render()}
+function toggleSelection(id,d){const k=selectionKey(id,d);if(selectedTasks.has(k))selectedTasks.delete(k);else selectedTasks.set(k,{id,d});render()}
+function selectionToolbar(){return `<div class="selection-toolbar" role="toolbar" aria-label="Действия с выбранными задачами"><b>Выбрано: ${selectedTasks.size}</b><button type="button" data-multi-copy ${selectedTasks.size?'':'disabled'} title="Копировать выбранные">Копировать</button><button type="button" data-multi-move ${selectedTasks.size?'':'disabled'} title="Перенести выбранные">Перенести</button><button type="button" data-selection-close aria-label="Закрыть выбор">×</button></div>`}
+
 function dragHandle(){return `<button type="button" class="drag-handle" aria-label="Перетащить задачу" title="Перетащить задачу"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></svg></button>`}
 function list(items,reorder=true){
-  const paste=copiedTask&&reorder?`<div class="paste-strip"><span>Задача скопирована</span><button type="button" data-paste-task>Вставить</button><button type="button" class="paste-clear" data-clear-copy aria-label="Очистить копию">×</button></div>`:'';
+  const paste=copiedTasks.length&&reorder&&!selecting?`<div class="paste-strip"><span>Скопировано задач: ${copiedTasks.length}</span><button type="button" data-paste-task>Вставить</button><button type="button" class="paste-clear" data-clear-copy aria-label="Очистить копии">×</button></div>`:'';
   const cards=items.map(({t,d,key,state})=>{
     const moved=t.moved?'<span class="tag">Перенесено</span>':'';
     const count=t.subs?.length?`<small>${(state.subs||[]).filter(Boolean).length}/${t.subs.length}</small>`:'';
     const sub=t.subs?.length?`<details class="sub"><summary class="muted">Подзадачи</summary>${t.subs.map((text,i)=>`<div class="row task"><input type="checkbox" aria-label="Подзадача" ${state.subs?.[i]?'checked':''} data-sub="${key}" data-index="${i}"><span class="${state.subs?.[i]?'done':''}">${esc(text)}</span></div>`).join('')}</details>`:'';
-    return `<div class="task swipe-item" data-swipe-task="${t.id}" data-swipe-date="${d}">
+    return `<div class="task swipe-item ${selecting&&selectedTasks.has(selectionKey(t.id,d))?'task-selected':''}" data-swipe-task="${t.id}" data-swipe-date="${d}">
       ${swipeAction(`data-quickdelete="${t.id}" data-date="${d}"`)}
-      <div class="row"><input aria-label="Выполнено" type="checkbox" ${state.done?'checked':''} data-check="${key}">
-      <button type="button" class="taskname ${state.done?'done':''}" data-edit="${t.id}" data-date="${d}" title="Удерживай, чтобы скопировать">${esc(t.name)}</button>
-      ${moved}${count}${reorder?dragHandle():''}${trash(`data-quickdelete="${t.id}" data-date="${d}"`)}
+      <div class="row">${selecting?`<button type="button" class="select-check ${selectedTasks.has(selectionKey(t.id,d))?'selected':''}" data-select-task="${t.id}" data-date="${d}" aria-pressed="${selectedTasks.has(selectionKey(t.id,d))}">${selectedTasks.has(selectionKey(t.id,d))?'✓':''}</button>`:`<input aria-label="Выполнено" type="checkbox" ${state.done?'checked':''} data-check="${key}">`}
+      <button type="button" class="taskname ${state.done?'done':''}" data-edit="${t.id}" data-date="${d}" title="Удерживай, чтобы открыть действия">${esc(t.name)}</button>
+      ${moved}${count}${reorder&&!selecting?dragHandle():''}${!selecting?trash(`data-quickdelete="${t.id}" data-date="${d}"`):''}
       </div>${sub}</div>`;
   }).join('');
-  return `<div class="card task-list" data-sortable="${reorder?'yes':'no'}">${paste}${items.length?cards:'<div class="empty">Нет задач</div>'}</div>`;
+  return `<div class="card task-list" data-sortable="${reorder&&!selecting?'yes':'no'}">${selecting&&reorder?selectionToolbar():''}${paste}${items.length?cards:'<div class="empty">Нет задач</div>'}</div>`;
 }
 
 const button=(txt,attr,cls='')=>`<button class="${cls}" ${attr}>${txt}</button>`, tabs=(obj,value,attr)=>`<div class="tabs">${Object.entries(obj).map(([v,l])=>button(l,`data-${attr}="${v}"`,value===v?'active':'')).join('')}</div>`;
@@ -62,11 +71,43 @@ const icons={today:'<path d="M3 10l9-7 9 7v11H3z M9 21v-7h6v7"/>',calendar:'<rec
 function render(){ if(!cloudReady)return; rememberView(); $('#app').innerHTML=tab==='today'?plans():tab==='calendar'?calendar():tab==='all'?all():tab==='stats'?statistics():tab==='profile'?window.plannerProfile?.view()||'':body();$('#nav').innerHTML=Object.entries({today:'Планы',calendar:'Календарь',all:'Задачи',stats:'Статистика',body:'Форма'}).map(([k,l])=>`<button class="${tab===k?'active':''}" data-tab="${k}"><svg viewBox="0 0 24 24">${icons[k]}</svg>${l}</button>`).join('')+`<button class="profile-nav ${tab==='profile'?'active':''}" data-tab="profile">${window.plannerProfile?.avatar()||'◉'}<span>${esc(window.plannerProfile?.name()||'Профиль')}</span></button>`; if(tab==='profile')window.plannerProfile?.bind(); else {let head=$('#app').querySelector('.page-header');head?.classList.add('mobile-head');head?.insertAdjacentHTML('beforeend',`<button class="mobile-profile" data-tab="profile" aria-label="Профиль">${window.plannerProfile?.avatar()||'◉'}</button>`)}}
 function modal(html,route){if(!cloudReady)return;rememberModal(route);let m=$('#modal');m.innerHTML=html;keyboardBackdropGuard=false;enhanceFields(m);if(!m.open){m.tabIndex=-1;m.showModal();m.focus({preventScroll:true})}m.dataset.initial=formSignature(m)}
 function taskEditor(t=null,d=null){let p=t?.period||(tab==='all'?filter:'day'),date=t?.date||(tab==='calendar'?selected:tab==='all'?anchor:planDate);modal(`<form id="taskform"><div class="row between"><h2>${t?'Редактировать задачу':'Новая задача'}</h2>${button('×','type="button" data-close','icon')}</div><label class="field">Название<input name="taskTitle" autocomplete="off" required maxlength="200" value="${esc(t?.name)}" placeholder="Название задачи"></label><label class="field">Период<select name="period">${Object.entries(periods).map(([k,l])=>`<option value="${k}" ${p===k?'selected':''}>${l}</option>`).join('')}</select></label><label class="field" id="datefield">Дата / начало периода<input type="date" name="date" value="${date||today()}"></label><div id="repeatfield"><label class="field">Повторять<select name="repeat">${Object.entries(repeats).map(([k,l])=>`<option value="${k}" ${t?.repeat===k?'selected':''}>${l}</option>`).join('')}</select></label><label class="field" id="durationfield" hidden>Продолжительность<select name="duration">${Object.entries(durations).map(([k,l])=>`<option value="${k}" ${(t?.duration||'7d')===k?'selected':''}>${l}</option>`).join('')}</select></label></div><h3>Подзадачи</h3><div id="subfields">${(t?.subs||[]).map(s=>`<label class="field"><input name="sub" autocomplete="off" maxlength="200" value="${esc(s)}" placeholder="Подзадача"></label>`).join('')}</div>${button('+ Добавить подзадачу','type="button" data-addsub','wide')}${button('Сохранить','type="submit"','primary wide')}${t?button('Перенести','type="button" data-move="'+t.id+'" data-date="'+d+'"','wide')+button('Удалить','type="button" data-delete="'+t.id+'" data-date="'+d+'"','danger wide'):''}</form>`,{kind:'task',id:t?.id||null,date:d});let f=$('#taskform');function visibility(){let p=f.period.value;$('#datefield').hidden=p==='none';$('#repeatfield').hidden=p!=='day';$('#durationfield').hidden=f.repeat.value==='none'}f.period.onchange=f.repeat.onchange=visibility;visibility();f.onsubmit=e=>{e.preventDefault();let fd=new FormData(f),p=fd.get('period'),date=p==='none'?'':start(p,fd.get('date'));if(p!=='none'&&!date)return;let obj={...t,id:t?.id||uid(),name:fd.get('taskTitle').trim(),period:p,date,repeat:p==='day'?fd.get('repeat'):'none',duration:fd.get('duration'),subs:fd.getAll('sub').map(s=>s.trim()).filter(Boolean)};if(!obj.name)return;if(t){db.tasks=db.tasks.map(x=>x.id===t.id?obj:x)}else db.tasks.push(obj);save();closeModal(true);render()}}
-function move(t,d){modal(`<form id="moveform"><h2>Перенести задачу</h2><p>${esc(t.name)}</p><label class="field">Куда<select name="dest"><option value="${today()}">На сегодня</option><option value="${add(today(),1)}">На завтра</option><option value="custom">Выбрать дату</option><option value="none">Без срока</option></select></label><label class="field">Выбранная дата<input type="date" name="date" value="${add(today(),1)}"></label>${button('Перенести','type="submit"','primary wide')}${button('Отмена','type="button" data-close','wide')}</form>`,{kind:'move',id:t.id,date:d});$('#moveform').onsubmit=e=>{e.preventDefault();let f=new FormData(e.target),dest=f.get('dest');if(dest==='custom')dest=f.get('date');if(!dest)return;let old=db.states[t.id+'@'+d];if(t.repeat!=='none'){t.skip=[...(t.skip||[]),d];let copy={...t,id:uid(),repeat:'none',period:dest==='none'?'none':'day',date:dest==='none'?'':dest,moved:true,skip:[],until:null};db.tasks.push(copy);if(old)db.states[copy.id+'@'+(copy.date||'none')]=old}else{t.date=dest==='none'?'':dest;t.period=dest==='none'?'none':'day';t.moved=true;if(old){db.states[t.id+'@'+(t.date||'none')]=old;delete db.states[t.id+'@'+d]}}save();closeModal(true);render()}}
+// A move is forward only when its new period starts strictly after the source period.
+function compareMoveForward(oldPeriod,oldDate,newPeriod,newDate){
+  if(newPeriod==='none'||oldPeriod==='none'||!oldDate||!newDate)return false;
+  return start(newPeriod,newDate)>start(oldPeriod,oldDate);
+}
+function moveOne(t,d,newPeriod,newDate){
+  const oldPeriod=t.period,oldDate=d||t.date;
+  const moved=compareMoveForward(oldPeriod,oldDate,newPeriod,newDate);
+  const oldState=db.states[t.id+'@'+oldDate];
+  if(t.repeat&&t.repeat!=='none'&&oldPeriod==='day'){
+    t.skip=[...new Set([...(t.skip||[]),oldDate])];
+    const duplicate={...structuredClone(t),id:uid(),repeat:'none',period:newPeriod,date:newDate,moved,skip:[],until:null};
+    db.tasks.push(duplicate);
+    if(oldState)db.states[duplicate.id+'@'+(newDate||'none')]=structuredClone(oldState);
+  }else{
+    t.period=newPeriod;t.date=newDate;t.moved=moved;
+    if(oldState&&oldDate!==(newDate||'none')){
+      db.states[t.id+'@'+(newDate||'none')]=oldState;
+      delete db.states[t.id+'@'+oldDate];
+    }
+  }
+}
+function move(t,d){modal(`<form id="moveform"><h2>Перенести задачу</h2><p>${esc(t.name)}</p><label class="field">Куда<select name="dest"><option value="${today()}">На сегодня</option><option value="${add(today(),1)}">На завтра</option><option value="custom">Выбрать дату</option><option value="none">Без срока</option></select></label><label class="field">Выбранная дата<input type="date" name="date" value="${add(today(),1)}"></label>${button('Перенести','type="submit"','primary wide')}${button('Отмена','type="button" data-close','wide')}</form>`,{kind:'move',id:t.id,date:d});$('#moveform').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);let dest=f.get('dest');if(dest==='custom')dest=f.get('date');if(!dest)return;moveOne(t,d,dest==='none'?'none':'day',dest==='none'?'':dest);save();closeModal(true);render()}}
+function bulkMove(){
+  const entries=selectedEntries();if(!entries.length)return;
+  modal(`<form id="bulk-move-form"><h2>Перенести ${entries.length} ${entries.length===1?'задачу':'задач'}</h2><p class="muted">Выбери период, в который перенести выбранные задачи.</p><label class="field">Период<select name="period">${Object.entries(periods).map(([v,n])=>`<option value="${v}">${n}</option>`).join('')}</select></label><label class="field" id="bulk-move-date">Дата / начало периода<input type="date" name="date" value="${today()}"></label>${button('Перенести','type="submit"','primary wide')}${button('Отмена','type="button" data-close','wide')}</form>`,{kind:'bulkmove'});
+  const f=$('#bulk-move-form');const update=()=>{$('#bulk-move-date').hidden=f.elements.period.value==='none'};f.elements.period.onchange=update;update();
+  f.onsubmit=e=>{e.preventDefault();const fd=new FormData(f),period=fd.get('period'),date=period==='none'?'':start(period,fd.get('date'));if(period!=='none'&&!date)return;
+    // Capture source occurrences before mutations, including recurring tasks.
+    for(const entry of entries){const t=db.tasks.find(x=>x.id===entry.id);if(t)moveOne(t,entry.d,period,date)}
+    selecting=false;selectedTasks.clear();save();closeModal(true);render();showNotice(`Перенесено задач: ${entries.length}`);
+  };
+}
 function remove(t,d){modal(`<form id="deleteform"><h2>Удалить задачу?</h2><p>${esc(t.name)}</p>${t.repeat!=='none'?`<label class="field">Повторения<select name="mode"><option value="one">Только эту задачу</option><option value="future">Эту и все последующие</option><option value="all">Все повторения</option></select></label>`:''}${button('Удалить','type="submit"','danger wide')}${button('Отмена','type="button" data-close','wide')}</form>`,{kind:'delete',id:t.id,date:d});$('#deleteform').onsubmit=e=>{e.preventDefault();let mode=new FormData(e.target).get('mode')||'all';if(mode==='one')t.skip=[...(t.skip||[]),d];else if(mode==='future')t.until=d;else{db.tasks=db.tasks.filter(x=>x.id!==t.id);Object.keys(db.states).filter(k=>k.startsWith(t.id+'@')).forEach(k=>delete db.states[k])}save();closeModal(true);render()}}
 function measure(id){let r=db.measures.find(x=>x.id===id);modal(`<form id="measureform"><h2>${r?'Редактировать замеры':'Новые замеры'}</h2><label class="field">Дата<input name="date" type="date" required max="${today()}" value="${r?.date||today()}"></label>${metrics.map(([k,l,u])=>`<label class="metric"><span>${l}</span><input name="${k}" type="text" inputmode="decimal" autocomplete="off" data-decimal maxlength="7" value="${r?.values[k]??''}" placeholder="—"><small>${u}</small></label>`).join('')}${button('Сохранить замеры','type="submit"','primary wide')}${r?button('Удалить запись','type="button" data-delmeasure="'+id+'"','danger wide'):''}${button('Отмена','type="button" data-close','wide')}</form>`,{kind:'measure',id});$('#measureform').onsubmit=e=>{e.preventDefault();let f=new FormData(e.target),values={};metrics.forEach(([k])=>{if(f.get(k)!=='')values[k]=Number(String(f.get(k)).replace(',','.'))});if(Object.values(values).some(v=>!Number.isFinite(v)||v<=0||v>1000)){alert('Введите корректные положительные значения до 1000');return}if(!Object.keys(values).length){alert('Введи хотя бы один замер');return}let date=f.get('date'),existing=db.measures.find(x=>x.date===date&&x.id!==id);if(existing&&!confirm('Обновить существующую запись за эту дату?'))return;db.measures=db.measures.filter(x=>x.id!==id&&x.date!==date);db.measures.push({id:r?.id||existing?.id||uid(),date,values:{...existing?.values,...values}});save();closeModal(true);render()}}
 function shift(p,a,n){return p==='day'?add(a,n):p==='week'?add(a,n*7):shiftMonth(a,n*(p==='year'?12:1))}
-document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b||!cloudReady)return;let x=b.dataset;if(x.tab){hideTaskMenu();tab=x.tab;render();window.scrollTo(0,0)}else if('pasteTask'in x){pasteTask()}else if('clearCopy'in x){copiedTask=null;render()}else if('new'in x)taskEditor();else if(x.edit)taskEditor(db.tasks.find(t=>t.id===x.edit),x.date);else if('close'in x)requestClose();else if('addsub'in x)$('#subfields').insertAdjacentHTML('beforeend','<label class="field"><input name="sub" autocomplete="off" maxlength="200" placeholder="Подзадача"></label>');else if(x.move)move(db.tasks.find(t=>t.id===x.move),x.date);else if(x.delete)remove(db.tasks.find(t=>t.id===x.delete),x.date);else if(x.selectday){selected=x.selectday;cal=month(selected);render()}else if(x.planshift){planDate=add(planDate,Number(x.planshift));render()}else if('plantoday'in x){planDate=today();render()}else if(x.calshift){cal=shiftMonth(cal,Number(x.calshift));render()}else if(x.filter){filter=x.filter;anchor=today();render()}else if(x.allshift){anchor=shift(filter,anchor,Number(x.allshift));render()}else if(x.stat){stat=x.stat;statAnchor=today();render()}else if(x.statshift){statAnchor=shift(stat,statAnchor,Number(x.statshift));render()}else if(x.jump){tab='calendar';selected=x.jump;cal=month(selected);render()}else if(x.bodyperiod){bodyPeriod=x.bodyperiod;render()}else if(x.metric){metric=x.metric;render()}else if(x.measure)measure(x.measure);else if(x.delmeasure)deleteMeasure(x.delmeasure);else if(x.quickdelete)quickDelete(x.quickdelete,x.date);else if('baseline'in x)chooseBaseline()});
+document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b||!cloudReady)return;let x=b.dataset;if(x.tab){hideTaskMenu();selecting=false;selectedTasks.clear();tab=x.tab;render();window.scrollTo(0,0)}else if('pasteTask'in x){pasteTask()}else if('clearCopy'in x){copiedTasks=[];render()}else if('selectTask'in x){toggleSelection(x.selectTask,x.date)}else if('selectionClose'in x){leaveSelection()}else if('multiCopy'in x){bulkCopy()}else if('multiMove'in x){bulkMove()}else if('new'in x)taskEditor();else if(x.edit){if(selecting)toggleSelection(x.edit,x.date);else taskEditor(db.tasks.find(t=>t.id===x.edit),x.date)}else if('close'in x)requestClose();else if('addsub'in x)$('#subfields').insertAdjacentHTML('beforeend','<label class="field"><input name="sub" autocomplete="off" maxlength="200" placeholder="Подзадача"></label>');else if(x.move)move(db.tasks.find(t=>t.id===x.move),x.date);else if(x.delete)remove(db.tasks.find(t=>t.id===x.delete),x.date);else if(x.selectday){selected=x.selectday;cal=month(selected);render()}else if(x.planshift){planDate=add(planDate,Number(x.planshift));render()}else if('plantoday'in x){planDate=today();render()}else if(x.calshift){cal=shiftMonth(cal,Number(x.calshift));render()}else if(x.filter){filter=x.filter;anchor=today();render()}else if(x.allshift){anchor=shift(filter,anchor,Number(x.allshift));render()}else if(x.stat){stat=x.stat;statAnchor=today();render()}else if(x.statshift){statAnchor=shift(stat,statAnchor,Number(x.statshift));render()}else if(x.jump){tab='calendar';selected=x.jump;cal=month(selected);render()}else if(x.bodyperiod){bodyPeriod=x.bodyperiod;render()}else if(x.metric){metric=x.metric;render()}else if(x.measure)measure(x.measure);else if(x.delmeasure)deleteMeasure(x.delmeasure);else if(x.quickdelete)quickDelete(x.quickdelete,x.date);else if('baseline'in x)chooseBaseline()});
 document.addEventListener('change',e=>{let x=e.target.dataset,k=x.check||x.sub;if(!k||!cloudReady)return;let state=db.states[k]||{done:false,subs:[]},t=db.tasks.find(t=>t.id===k.split('@')[0]);if(x.check){state.done=e.target.checked;if(t?.subs?.length)state.subs=t.subs.map(()=>state.done)}else{state.subs[Number(x.index)]=e.target.checked;state.done=t.subs.every((_,i)=>state.subs[i])}db.states[k]=state;save();let open=[...document.querySelectorAll('details')].map((d,i)=>d.open?i:-1);render();document.querySelectorAll('details').forEach((d,i)=>{if(open.includes(i))d.open=true})});
 let swipeStart=null;
 $('#app').addEventListener('touchstart',e=>{swipeStart=null;if(tab!=='today'||$('#modal').open||e.touches.length!==1||e.target.closest('input,button,select,textarea,summary,.swipe-item'))return;let t=e.touches[0];swipeStart={x:t.clientX,y:t.clientY}}, {passive:true});
@@ -148,16 +189,24 @@ function taskPasteDestination(){
   return null;
 }
 function pasteTask(){
-  if(!copiedTask||!cloudReady)return;
+  if(!copiedTasks.length||!cloudReady)return;
   const dest=taskPasteDestination();
   if(!dest){alert('Открой «Планы», «Календарь» или «Задачи» для вставки');return}
-  const obj=structuredClone(copiedTask);
-  delete obj.skip;delete obj.until;delete obj.moved;
-  obj.id=uid();obj.period=dest.period;obj.date=dest.date;
-  obj.repeat=dest.period==='day'?obj.repeat||'none':'none';
-  db.tasks.push(obj); // existing item states are intentionally not copied
-  hideTaskMenu();save();render();
-  showNotice('Копия задачи добавлена');
+  for(const copied of copiedTasks){
+    const obj=structuredClone(copied);
+    delete obj.skip;delete obj.until;delete obj.moved;
+    obj.id=uid();obj.period=dest.period;obj.date=dest.date;
+    obj.repeat=dest.period==='day'?obj.repeat||'none':'none';
+    obj.sortOrder=undefined;
+    db.tasks.push(obj); // existing item states are intentionally not copied
+  }
+  const n=copiedTasks.length;
+  hideTaskMenu();save();render();showNotice(`Добавлено копий: ${n}`);
+}
+function bulkCopy(){
+  const entries=selectedEntries();if(!entries.length)return;
+  copiedTasks=entries.map(e=>structuredClone(db.tasks.find(t=>t.id===e.id))).filter(Boolean);
+  selecting=false;selectedTasks.clear();render();showNotice(`Скопировано задач: ${copiedTasks.length}. Выбери дату и нажми «Вставить»`);
 }
 let taskMenu=null, nameHold=null;
 function hideTaskMenu(){taskMenu?.remove();taskMenu=null}
@@ -166,28 +215,29 @@ function showNotice(message){
   const toast=document.createElement('div');toast.className='copy-notice';toast.textContent=message;
   document.body.append(toast);setTimeout(()=>toast.remove(),2200);
 }
-function showTaskMenu(taskId,x,y){
+function showTaskMenu(taskId,x,y,d){
   const t=db.tasks.find(q=>q.id===taskId);if(!t)return;
   hideTaskMenu();closeSwipes();
   const el=document.createElement('div');el.className='task-copy-menu';el.setAttribute('role','menu');
-  el.innerHTML='<button type="button" role="menuitem" data-menu-copy><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>Копировать задачу</button>';
+  el.innerHTML='<button type="button" role="menuitem" data-menu-copy><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>Копировать задачу</button><button type="button" role="menuitem" data-menu-select>Выбрать несколько</button>';
   document.body.append(el);
   const w=el.offsetWidth,h=el.offsetHeight;
   el.style.left=Math.max(10,Math.min(innerWidth-w-10,x-w/2))+'px';
   el.style.top=Math.max(10,Math.min(innerHeight-h-10,y-h-10))+'px';
-  el.querySelector('button').addEventListener('click',()=>{
-    copiedTask=structuredClone(t);hideTaskMenu();suppressClick=Date.now()+650;
+  el.querySelector('[data-menu-copy]').addEventListener('click',()=>{
+    copiedTasks=[structuredClone(t)];hideTaskMenu();suppressClick=Date.now()+650;
     render();showNotice('Задача скопирована — выбери дату и нажми «Вставить»');
   });
+  el.querySelector('[data-menu-select]').addEventListener('click',()=>{hideTaskMenu();suppressClick=0;beginSelection(t.id,d||t.date)});
   taskMenu=el;
 }
 // Names keep short-tap edit behavior, but a long press invokes the copy menu.
 $('#app').addEventListener('pointerdown',e=>{
-  const btn=e.target.closest('.taskname');if(!btn||e.button!==0)return;
+  const btn=e.target.closest('.taskname');if(!btn||e.button!==0||selecting)return;
   clearTimeout(nameHold?.timer);
   const startX=e.clientX,startY=e.clientY;
   const state={id:btn.dataset.edit,x:startX,y:startY,pointerId:e.pointerId,started:false};
-  state.timer=setTimeout(()=>{if(nameHold!==state)return;state.started=true;suppressClick=Date.now()+1000;showTaskMenu(state.id,state.x,state.y)},530);
+  state.timer=setTimeout(()=>{if(nameHold!==state)return;state.started=true;suppressClick=Date.now()+1000;showTaskMenu(state.id,state.x,state.y,btn.dataset.date)},530);
   nameHold=state;
 },{passive:true});
 document.addEventListener('pointermove',e=>{
@@ -197,15 +247,15 @@ function stopNameHold(){clearTimeout(nameHold?.timer);nameHold=null}
 document.addEventListener('pointerup',stopNameHold,{passive:true});
 document.addEventListener('pointercancel',stopNameHold,{passive:true});
 $('#app').addEventListener('contextmenu',e=>{
-  const name=e.target.closest('.taskname');if(!name)return;
-  e.preventDefault();suppressClick=Date.now()+850;showTaskMenu(name.dataset.edit,e.clientX,e.clientY);
+  const name=e.target.closest('.taskname[data-edit]');if(!name||selecting)return;
+  e.preventDefault();suppressClick=Date.now()+850;showTaskMenu(name.dataset.edit,e.clientX,e.clientY,name.dataset.date);
 });
 document.addEventListener('pointerdown',e=>{if(taskMenu&&!e.target.closest('.task-copy-menu,.paste-strip'))hideTaskMenu()},true);
 document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTaskMenu()});
 
 // Optional iOS-style paste menu on an empty part of the task list.
 function showPasteMenu(x,y){
-  if(!copiedTask||!taskPasteDestination())return;
+  if(!copiedTasks.length||!taskPasteDestination())return;
   hideTaskMenu();
   const el=document.createElement('div');el.className='task-copy-menu';el.setAttribute('role','menu');
   el.innerHTML='<button type="button" role="menuitem" data-menu-paste>Вставить задачу</button>';
@@ -217,7 +267,7 @@ function showPasteMenu(x,y){
 }
 let pasteHold=null;
 $('#app').addEventListener('pointerdown',e=>{
-  if(!copiedTask||e.button!==0||!e.target.closest('.task-list')||e.target.closest('button,input,select,summary,.swipe-item,.paste-strip'))return;
+  if(!copiedTasks.length||e.button!==0||!e.target.closest('.task-list')||e.target.closest('button,input,select,summary,.swipe-item,.paste-strip'))return;
   const h={pointerId:e.pointerId,x:e.clientX,y:e.clientY};
   h.timer=setTimeout(()=>{if(pasteHold!==h)return;suppressClick=Date.now()+850;showPasteMenu(h.x,h.y)},520);
   pasteHold=h;
@@ -308,38 +358,54 @@ function releaseTaskDrag(commit){
   window.plannerCloud?.onDragEnd?.();
   render();
 }
+let dragHold=null;
+function cancelDragHold(){if(dragHold){clearTimeout(dragHold.timer);dragHold=null}}
+function startTaskDrag(handle,e){
+   if(taskDrag||!handle.isConnected||!cloudReady||selecting)return;
+   const source=handle.closest('.swipe-item'),list=source?.closest('.task-list');
+   if(!source||list?.dataset.sortable!=='yes')return;
+   hideTaskMenu();closeSwipes();
+   const rows=[...list.querySelectorAll(':scope > .swipe-item')];
+   const sourceIndex=rows.indexOf(source);if(sourceIndex<0)return;
+   const initialRect=source.getBoundingClientRect();
+   const line=source.querySelector(':scope > .row');
+   const lineRect=line.getBoundingClientRect();
+   const ghost=document.createElement('div');ghost.className='drag-ghost';
+   ghost.append(line.cloneNode(true));
+   ghost.style.width=initialRect.width+'px';ghost.style.height=lineRect.height+'px';
+   ghost.style.left=initialRect.left+'px';ghost.style.top=lineRect.top+'px';
+   ghost.querySelectorAll('input,button').forEach(el=>{el.tabIndex=-1});
+   const marker=document.createElement('div');marker.className='drag-insertion-line';
+   document.body.append(ghost,marker);
+   const otherRows=rows.filter(el=>el!==source).map(el=>({
+     element:el,center:(el.getBoundingClientRect().top+el.getBoundingClientRect().bottom)/2
+   }));
+   taskDrag={handle,source,list,rows,otherRows,marker,ghost,initialRect,
+     rects:rows.map(row=>row.getBoundingClientRect()),
+     sourceHeight:initialRect.height,sourceIndex,slot:sourceIndex,
+     grabOffsetY:e.clientY-initialRect.top,
+     id:source.dataset.swipeTask,pointerId:e.pointerId,startY:e.clientY,
+     startX:e.clientX,scrollAtStart:scrollY,moved:false};
+   source.classList.add('drag-source');
+   rows.forEach(row=>{if(row!==source)row.classList.add('drag-reordering')});
+   try{handle.setPointerCapture(e.pointerId)}catch(_){}
+   if(navigator.vibrate)navigator.vibrate(12);
+}
 $('#app').addEventListener('pointerdown',e=>{
   const handle=e.target.closest('.drag-handle');
-  if(!handle||e.button!==0||!cloudReady||taskDrag)return;
-  const source=handle.closest('.swipe-item'),list=source?.closest('.task-list');
-  if(!source||list?.dataset.sortable!=='yes')return;
-  e.preventDefault();hideTaskMenu();closeSwipes();
-  const rows=[...list.querySelectorAll(':scope > .swipe-item')];
-  const sourceIndex=rows.indexOf(source);if(sourceIndex<0)return;
-  const initialRect=source.getBoundingClientRect();
-  const line=source.querySelector(':scope > .row');
-  const lineRect=line.getBoundingClientRect();
-  const ghost=document.createElement('div');ghost.className='drag-ghost';
-  ghost.append(line.cloneNode(true));
-  ghost.style.width=initialRect.width+'px';ghost.style.height=lineRect.height+'px';
-  ghost.style.left=initialRect.left+'px';ghost.style.top=lineRect.top+'px';
-  ghost.querySelectorAll('input,button').forEach(el=>{el.tabIndex=-1});
-  const marker=document.createElement('div');marker.className='drag-insertion-line';
-  document.body.append(ghost,marker);
-  const otherRows=rows.filter(el=>el!==source).map(el=>({
-    element:el,center:(el.getBoundingClientRect().top+el.getBoundingClientRect().bottom)/2
-  }));
-  taskDrag={handle,source,list,rows,otherRows,marker,ghost,initialRect,
-    rects:rows.map(row=>row.getBoundingClientRect()),
-    sourceHeight:initialRect.height,sourceIndex,slot:sourceIndex,
-    grabOffsetY:e.clientY-initialRect.top,
-    id:source.dataset.swipeTask,pointerId:e.pointerId,startY:e.clientY,
-    startX:e.clientX,scrollAtStart:scrollY,moved:false};
-  source.classList.add('drag-source');
-  rows.forEach(row=>{if(row!==source)row.classList.add('drag-reordering')});
-  // The actual pressed button remains in the document for the entire drag.
-  try{handle.setPointerCapture(e.pointerId)}catch(_){}
+  if(!handle||e.button!==0||!cloudReady||taskDrag||selecting)return;
+  cancelDragHold();
+  const h={pointerId:e.pointerId,x:e.clientX,y:e.clientY,handle};
+  h.timer=setTimeout(()=>{if(dragHold!==h)return;dragHold=null;startTaskDrag(handle,e)},450);
+  dragHold=h;
 });
+window.addEventListener('pointermove',e=>{
+  const h=dragHold;
+  if(h&&e.pointerId===h.pointerId&&Math.hypot(e.clientX-h.x,e.clientY-h.y)>10)cancelDragHold();
+},{passive:true});
+window.addEventListener('pointerup',cancelDragHold);
+window.addEventListener('pointercancel',cancelDragHold);
+window.addEventListener('blur',cancelDragHold);
 window.addEventListener('pointermove',e=>{
   const drag=taskDrag;if(!drag||e.pointerId!==drag.pointerId)return;
   if(e.cancelable)e.preventDefault();
